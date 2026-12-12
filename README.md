@@ -16,6 +16,7 @@
   - 支援 **重新命名 / 複製 / 移動** 三種模式，跨磁碟區移動自動降級為「複製 + 驗證 + 刪除」。
   - 內建衝突處理策略（阻止報錯、自動補編號、跳過忽略）與非法字元處理策略（報錯、移除、替換）。
 - **持久化撤銷日誌（Undo Journal）**：每次批處理皆以 JSONL 記錄，支援預檢檔案狀態、完整或局部勾選還原，並自動維護保留批次與天數上限。
+- **可便攜式（Portable Mode）綠色免安裝**：單一執行檔即開即用，支援一鍵切換為便攜模式，將設定檔與撤銷日誌集中存放在程式旁的 `data/` 資料夾，完全不寫入系統 `%LOCALAPPDATA%`，方便放入隨身碟或雲端同步目錄。
 - **Windows 深度整合**：
   - 免系統管理員權限（寫入 `HKCU\Software\Classes`）一鍵註冊／移除檔案總管右鍵選單。
   - 內建單一實例（Single-Instance Loopback IPC），在檔案總管中多選檔案右鍵啟動時自動合併匯入同一個視窗。
@@ -91,7 +92,7 @@ BaRenamer/
 │   │   ├── undo.rs             # JSONL 持久化撤銷日誌與局部還原
 │   │   ├── scanner.rs          # 增量目錄掃描與篩選
 │   │   ├── preset.rs           # 規則管線 JSON 預設方案讀寫
-│   │   ├── config.rs           # 應用程式設定與視窗幾何記憶
+│   │   ├── config.rs           # 應用程式設定、視窗幾何記憶與本機／便攜儲存模式管理
 │   │   └── shell_ext.rs        # Windows 檔案總管右鍵選單註冊 (HKCU)
 │   └── ui_bridge/
 │       ├── worker.rs           # 背景工作執行緒（防抖預覽、掃描與執行）
@@ -118,8 +119,9 @@ BaRenamer/
 ### 常用指令
 
 ```powershell
-# 開發模式執行
+# 開發模式執行（加入 --portable 可強制以便攜模式啟動）
 cargo run
+cargo run -- --portable
 
 # 建置最佳化發行版（輸出位於 target\release\BaRenamer.exe）
 cargo build --release
@@ -133,10 +135,35 @@ cargo test
 
 ---
 
+## 便攜模式（Portable Mode）
+
+BaRenamer 原生支援**綠色便攜運行**，不需安裝且可將所有設定與撤銷歷史完整隨身攜帶。啟用後視窗標題會顯示 `BaRenamer [Portable]`，所有資料均集中於執行檔同層的 `data/` 目錄：
+
+```text
+BaRenamer/
+├── BaRenamer.exe
+├── portable                    # 便攜模式標記檔（由設定畫面自動建立或手動放置）
+└── data/
+    ├── config.json             # 應用程式設定、視窗位置與上次規則管線
+    └── undo/
+        └── *.jsonl             # 歷史撤銷日誌
+```
+
+### 啟用便攜模式的 3 種方式
+
+1. **介面一鍵切換（推薦）**：開啟「設定 (`Ctrl + ,`) → 一般設定 → 便攜模式」，點擊 **「啟用便攜模式」**。系統會自動建立 `portable` 標記檔與 `data/` 目錄，並將現有設定與歷史撤銷日誌無損遷移過去；日後亦可隨時點擊 **「切回本機模式」** 並自動遷回。
+2. **手動標記檔**：在 `BaRenamer.exe` 同層目錄建立空白檔案 `portable`（或 `portable.flag`），或直接放置既有 `data/config.json`，下次啟動即自動進入便攜模式。
+3. **命令列參數**：以 `BaRenamer.exe --portable` 啟動，本次執行將強制使用程式旁的 `data/` 目錄（不修改本機設定）。
+
+---
+
 ## 設定與資料儲存位置
 
-於 Windows 平台上，設定與撤銷紀錄預設儲存在使用者本機資料夾（無須系統管理員權限）：
+BaRenamer 依運行模式自動選擇資料目錄（皆無須系統管理員權限）：
 
-- **設定檔**：`%LOCALAPPDATA%\BaRenamer\config.json`
-- **撤銷日誌**：`%LOCALAPPDATA%\BaRenamer\undo\*.jsonl`
-- **右鍵選單登錄機碼**：`HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\BaRenamer`
+| 模式 | 設定檔 (`config.json`) | 撤銷日誌 (`*.jsonl`) |
+|------|----------------------|---------------------|
+| **本機模式（預設）** | `%LOCALAPPDATA%\BaRenamer\config.json` | `%LOCALAPPDATA%\BaRenamer\undo\` |
+| **便攜模式（Portable）** | `<程式目錄>\data\config.json` | `<程式目錄>\data\undo\` |
+
+- **右鍵選單登錄機碼**（僅於使用者主動註冊時寫入）：`HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\BaRenamer`

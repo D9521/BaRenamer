@@ -2,10 +2,10 @@
 //! pre-rollback safety checks, and cycle-safe partial or full restoration.
 
 use crate::core::collision::{normalize_dir_key, normalize_name_key};
+use crate::core::config::{StorageLayout, UNDO_DIR_NAME};
 use crate::core::error::CoreError;
 use crate::core::executor::{BatchOperation, ExecutionReport, execute_plan, plan_execution};
 use crate::core::model::BatchMode;
-use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -55,10 +55,7 @@ impl UndoStore {
     /// Creates an `UndoStore` rooted at the default OS app data directory
     /// (`%LOCALAPPDATA%\BaRenamer\undo` on Windows).
     pub fn default_location() -> Self {
-        let root_dir = ProjectDirs::from("com", "BaRenamer", "BaRenamer")
-            .map(|p| p.data_local_dir().join("undo"))
-            .unwrap_or_else(|| PathBuf::from(".barenamer_undo"));
-        Self::with_dir(root_dir)
+        Self::with_dir(StorageLayout::standard_data_dir_default().join(UNDO_DIR_NAME))
     }
 
     /// Creates an `UndoStore` using a custom directory (ideal for tests).

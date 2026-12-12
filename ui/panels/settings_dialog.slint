@@ -88,6 +88,8 @@ export component SettingsDialog inherits Rectangle {
     callback close();
     callback save-settings(SettingsData);
     callback toggle-context-menu();
+    callback toggle-portable-mode();
+    callback open-config-folder();
     callback open-undo-folder();
     callback clear-undo-history();
 
@@ -230,80 +232,136 @@ export component SettingsDialog inherits Rectangle {
                             alignment: start;
 
                             // --- Tab 0: General & UI ---
-                            if root.active-tab == 0 : Rectangle {
+                            if root.active-tab == 0 : VerticalLayout {
                                 width: 100%;
-                                border-radius: 5px;
-                                border-width: 1px;
-                                border-color: BaTokens.panel-border;
-                                background: BaTokens.paper-bg;
+                                spacing: 12px;
 
-                                VerticalLayout {
-                                    padding: 16px;
-                                    spacing: 4px;
-
-                                    SettingGroupTitle { title: "視窗與操作行為"; }
-
-                                    SettingSwitchRow {
-                                        title: "記住視窗大小、位置與面板寬度";
-                                        help: "下次開啟 BaRenamer 時自動還原視窗長寬、位置及左右分隔比例。";
-                                        checked: root.draft.remember-window-geometry;
-                                        toggled(v) => { root.draft.remember-window-geometry = v; }
-                                    }
-
-                                    SettingSwitchRow {
-                                        title: "啟動時自動還原上次的方法管線";
-                                        help: "保留您上次關閉前設定好的重命名方法卡片，開啟即可繼續使用。";
-                                        checked: root.draft.restore-last-pipeline;
-                                        toggled(v) => { root.draft.restore-last-pipeline = v; }
-                                    }
-
-                                    SettingSwitchRow {
-                                        title: "開始批處理前顯示二次確認摘要";
-                                        help: "顯示模式、預計變更數量與目標目錄，避免誤點直接變更磁碟檔案。";
-                                        checked: root.draft.confirm-before-batch;
-                                        toggled(v) => { root.draft.confirm-before-batch = v; }
-                                    }
-
-                                    SettingSwitchRow {
-                                        title: "批處理完成後自動清空檔案列表";
-                                        help: "關閉時會保留項目並自動更新為最新檔名，方便連續套用下一組規則。";
-                                        checked: root.draft.clear-after-batch;
-                                        toggled(v) => { root.draft.clear-after-batch = v; }
-                                    }
+                                Rectangle {
+                                    width: 100%;
+                                    border-radius: 5px;
+                                    border-width: 1px;
+                                    border-color: BaTokens.panel-border;
+                                    background: BaTokens.paper-bg;
 
                                     VerticalLayout {
-                                        padding-top: 10px;
-                                        spacing: 6px;
-                                        Text {
-                                            text: "Windows 檔案總管右鍵選單整合（免系統管理員權限）";
-                                            font-family: BaTokens.font-ui;
-                                            font-size: 12.5px;
-                                            font-weight: 700;
-                                            color: BaTokens.ink;
+                                        padding: 16px;
+                                        spacing: 4px;
+
+                                        SettingGroupTitle { title: "視窗與操作行為"; }
+
+                                        SettingSwitchRow {
+                                            title: "記住視窗大小、位置與面板寬度";
+                                            help: "下次開啟 BaRenamer 時自動還原視窗長寬、位置及左右分隔比例。";
+                                            checked: root.draft.remember-window-geometry;
+                                            toggled(v) => { root.draft.remember-window-geometry = v; }
                                         }
+
+                                        SettingSwitchRow {
+                                            title: "啟動時自動還原上次的方法管線";
+                                            help: "保留您上次關閉前設定好的重命名方法卡片，開啟即可繼續使用。";
+                                            checked: root.draft.restore-last-pipeline;
+                                            toggled(v) => { root.draft.restore-last-pipeline = v; }
+                                        }
+
+                                        SettingSwitchRow {
+                                            title: "開始批處理前顯示二次確認摘要";
+                                            help: "顯示模式、預計變更數量與目標目錄，避免誤點直接變更磁碟檔案。";
+                                            checked: root.draft.confirm-before-batch;
+                                            toggled(v) => { root.draft.confirm-before-batch = v; }
+                                        }
+
+                                        SettingSwitchRow {
+                                            title: "批處理完成後自動清空檔案列表";
+                                            help: "關閉時會保留項目並自動更新為最新檔名，方便連續套用下一組規則。";
+                                            checked: root.draft.clear-after-batch;
+                                            toggled(v) => { root.draft.clear-after-batch = v; }
+                                        }
+
+                                        VerticalLayout {
+                                            padding-top: 10px;
+                                            spacing: 6px;
+                                            Text {
+                                                text: "Windows 檔案總管右鍵選單整合（免系統管理員權限）";
+                                                font-family: BaTokens.font-ui;
+                                                font-size: 12.5px;
+                                                font-weight: 700;
+                                                color: BaTokens.ink;
+                                            }
+                                            Text {
+                                                text: "在檔案總管中一次選取多個檔案、資料夾或空白處按右鍵，直接「使用 BaRenamer 批量重命名」並全部合併匯入同一視窗。";
+                                                font-family: BaTokens.font-ui;
+                                                font-size: 11px;
+                                                color: BaTokens.muted;
+                                                wrap: word-wrap;
+                                            }
+                                            HorizontalLayout {
+                                                padding-top: 4px;
+                                                spacing: 12px;
+                                                alignment: start;
+                                                BaFlatButton {
+                                                    text: root.draft.context-menu-registered ? "移除右鍵選單" : "立即註冊右鍵選單";
+                                                    variant: root.draft.context-menu-registered ? 0 : 2;
+                                                    height: 30px;
+                                                    clicked => { root.toggle-context-menu(); }
+                                                }
+                                                Text {
+                                                    text: root.draft.context-menu-registered ? "目前狀態：已註冊" : "目前狀態：未註冊";
+                                                    font-family: BaTokens.font-ui;
+                                                    font-size: 11.5px;
+                                                    font-weight: 700;
+                                                    color: root.draft.context-menu-registered ? BaTokens.status-ok-fg : BaTokens.muted;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 100%;
+                                    border-radius: 5px;
+                                    border-width: 1px;
+                                    border-color: BaTokens.panel-border;
+                                    background: BaTokens.paper-bg;
+
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 8px;
+
+                                        SettingGroupTitle { title: "便攜模式（Portable Mode）"; }
+
                                         Text {
-                                            text: "在檔案總管中一次選取多個檔案、資料夾或空白處按右鍵，直接「使用 BaRenamer 批量重命名」並全部合併匯入同一視窗。";
+                                            text: "啟用後，設定檔（config.json）與撤銷日誌（undo/）皆集中存放於程式所在目錄下的 data/ 資料夾，不寫入 %LOCALAPPDATA%，方便隨身碟或雲端同步攜帶。亦可於程式目錄放置 portable 檔案或使用 --portable 參數啟動。";
                                             font-family: BaTokens.font-ui;
                                             font-size: 11px;
                                             color: BaTokens.muted;
                                             wrap: word-wrap;
                                         }
+
                                         HorizontalLayout {
                                             padding-top: 4px;
-                                            spacing: 12px;
+                                            spacing: 10px;
                                             alignment: start;
                                             BaFlatButton {
-                                                text: root.draft.context-menu-registered ? "移除右鍵選單" : "立即註冊右鍵選單";
-                                                variant: root.draft.context-menu-registered ? 0 : 2;
+                                                text: root.draft.portable-mode ? "切回本機模式" : "啟用便攜模式";
+                                                variant: root.draft.portable-mode ? 0 : 2;
                                                 height: 30px;
-                                                clicked => { root.toggle-context-menu(); }
+                                                clicked => { root.toggle-portable-mode(); }
+                                            }
+                                            BaFlatButton {
+                                                text: "開啟設定資料夾";
+                                                variant: 1;
+                                                height: 30px;
+                                                clicked => { root.open-config-folder(); }
                                             }
                                             Text {
-                                                text: root.draft.context-menu-registered ? "目前狀態：已註冊" : "目前狀態：未註冊";
+                                                text: root.draft.portable-mode
+                                                    ? (root.draft.portable-forced-cli ? "目前：便攜模式（--portable）" : "目前：便攜模式")
+                                                    : "目前：本機模式";
                                                 font-family: BaTokens.font-ui;
                                                 font-size: 11.5px;
                                                 font-weight: 700;
-                                                color: root.draft.context-menu-registered ? BaTokens.status-ok-fg : BaTokens.muted;
+                                                color: root.draft.portable-mode ? BaTokens.status-ok-fg : BaTokens.muted;
                                                 vertical-alignment: center;
                                             }
                                         }
@@ -575,14 +633,14 @@ export component SettingsDialog inherits Rectangle {
                     spacing: 12px;
 
                     Text {
-                        text: "設定檔位置：%LOCALAPPDATA%\\BaRenamer\\config.json";
+                        horizontal-stretch: 1;
+                        text: root.draft.config-path-display;
                         font-family: BaTokens.font-mono;
                         font-size: 11px;
                         color: BaTokens.muted;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
-
-                    Rectangle { horizontal-stretch: 1; background: transparent; }
 
                     BaFlatButton {
                         text: "取消";

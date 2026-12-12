@@ -8,7 +8,7 @@ use chrono::{Local, TimeZone};
 use barenamer::core::collision::{
     CollisionOptions, normalize_dir_key, normalize_name_key, resolve_collisions_with_options,
 };
-use barenamer::core::config::{AppConfig, IllegalCharPolicy};
+use barenamer::core::config::{AppConfig, IllegalCharPolicy, StorageLayout, StorageMode};
 use barenamer::core::executor::collect_operations;
 use barenamer::core::metadata::MetadataCache;
 use barenamer::core::model::{
@@ -47,6 +47,7 @@ thread_local! {
 
 /// UI-thread controller state (thin coordinator delegating heavy work to `BackgroundWorker`).
 struct AppState {
+    storage: StorageLayout,
     config: AppConfig,
     store: Rc<RefCell<TableStore>>,
     table_model: Rc<PreviewTableModel>,
@@ -151,7 +152,7 @@ impl AppState {
         } else {
             self.config.last_methods.clear();
         }
-        let _ = self.config.save_default();
+        let _ = self.config.save_to(&self.storage.config_path());
     }
 
     fn to_settings_data(&self) -> SettingsData {
@@ -175,6 +176,9 @@ impl AppState {
             undo_retention_days: self.config.undo_retention_days as i32,
             live_disk_check: self.config.live_disk_check,
             context_menu_registered: is_context_menu_registered(),
+            portable_mode: self.storage.is_portable(),
+            portable_forced_cli: self.storage.is_forced_by_cli(),
+            config_path_display: SharedString::from(self.storage.display_config_path()),
         }
     }
 
@@ -198,7 +202,7 @@ impl AppState {
         self.config.undo_retention_days = data.undo_retention_days.clamp(1, 365) as u64;
         self.config.live_disk_check = data.live_disk_check;
 
-        self.undo_store = UndoStore::default_location()
+        self.undo_store = UndoStore::with_dir(self.storage.undo_dir())
             .with_limits(self.config.undo_max_batches, self.config.undo_retention_days);
         {
             let mut store = self.store.borrow_mut();
@@ -482,13 +486,17 @@ fn main() {
         refresh_context_menu_if_registered(&exe);
     }
 
+    let force_portable_cli = args.iter().any(|a| a == "--portable");
+    let storage = StorageLayout::detect_runtime(force_portable_cli);
+
     let config = if audit_report_path.is_some() {
         AppConfig::default()
     } else {
-        AppConfig::load_default()
+        AppConfig::load_from(&storage.config_path())
     };
 
     let app = AppWindow::new().expect("failed to initialize Slint AppWindow");
+    app.set_portable_mode(storage.is_portable());
     let weak_app = app.as_weak();
     if let Ok(mut g) = weak_slot.lock() {
         *g = Some(weak_app.clone());
@@ -533,10 +541,11 @@ fn main() {
         .max()
         .unwrap_or(0)
         .saturating_add(1);
-    let undo_store = UndoStore::default_location()
+    let undo_store = UndoStore::with_dir(storage.undo_dir())
         .with_limits(config.undo_max_batches, config.undo_retention_days);
 
     let state = Rc::new(RefCell::new(AppState {
+        storage,
         config,
         store,
         table_model,
@@ -859,6 +868,59 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                         .show_toast(&w, format!("右鍵選單設定失敗：{e}"));
                 }
             }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_toggle_portable_mode(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            let target_mode = if s.storage.is_portable() {
+                StorageMode::Standard
+            } else {
+                StorageMode::Portable
+            };
+            if s.config.restore_last_pipeline {
+                s.config.last_methods = s.methods.clone();
+            } else {
+                s.config.last_methods.clear();
+            }
+            match s.storage.switch_mode(target_mode, &s.config) {
+                Ok(new_layout) => {
+                    s.storage = new_layout;
+                    s.undo_store = UndoStore::with_dir(s.storage.undo_dir())
+                        .with_limits(s.config.undo_max_batches, s.config.undo_retention_days);
+                    w.set_portable_mode(s.storage.is_portable());
+                    let mut draft = w.get_settings_draft();
+                    draft.portable_mode = s.storage.is_portable();
+                    draft.portable_forced_cli = s.storage.is_forced_by_cli();
+                    draft.config_path_display =
+                        SharedString::from(s.storage.display_config_path());
+                    w.set_settings_draft(draft);
+                    s.refresh_undo_badge(&w);
+                    let msg = if s.storage.is_portable() {
+                        format!(
+                            "已啟用便攜模式：設定與撤銷日誌已移至 {}",
+                            s.storage.active_data_dir().display()
+                        )
+                    } else {
+                        "已切回本機模式（%LOCALAPPDATA%\\BaRenamer）".to_string()
+                    };
+                    s.show_toast(&w, msg);
+                }
+                Err(e) => {
+                    s.show_toast(&w, format!("切換便攜模式失敗：{e}"));
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        app.on_open_config_folder(move || {
+            let dir = st.borrow().storage.active_data_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            open_in_explorer(&dir, false);
         });
     }
     {

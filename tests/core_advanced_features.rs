@@ -10,7 +10,10 @@
 use barenamer::core::collision::{
     CollisionOptions, resolve_collisions_with_options, sanitize_illegal_chars,
 };
-use barenamer::core::config::{AppConfig, IllegalCharPolicy};
+use barenamer::core::config::{
+    AppConfig, IllegalCharPolicy, PORTABLE_DATA_DIR_NAME, PORTABLE_MARKER_ALT_FILE,
+    PORTABLE_MARKER_FILE, StorageLayout, StorageMode,
+};
 use barenamer::core::metadata::MetadataCache;
 use barenamer::core::model::{
     ApplyTo, BatchMode, ConflictPolicy, DirPool, FileEntry, PreviewResult, RowStatus, natural_cmp,
@@ -247,4 +250,149 @@ fn test_incremental_scan_and_system_junk_filter() {
     assert_eq!(store.list_batches().unwrap().len(), 1);
     store.clear_all().unwrap();
     assert!(store.list_batches().unwrap().is_empty());
+}
+
+#[test]
+fn test_portable_storage_detection_triggers() {
+    let exe_tmp = tempdir().unwrap();
+    let std_tmp = tempdir().unwrap();
+
+    // 1. Clean exe dir without marker -> Standard mode
+    let standard = StorageLayout::resolve(
+        Some(exe_tmp.path().to_path_buf()),
+        std_tmp.path().to_path_buf(),
+        false,
+    );
+    assert_eq!(standard.mode(), StorageMode::Standard);
+    assert!(!standard.is_portable());
+    assert!(!standard.is_forced_by_cli());
+    assert_eq!(standard.config_path(), std_tmp.path().join("config.json"));
+    assert_eq!(standard.undo_dir(), std_tmp.path().join("undo"));
+
+    // 2. CLI --portable flag forces Portable mode without creating marker
+    let cli_portable = StorageLayout::resolve(
+        Some(exe_tmp.path().to_path_buf()),
+        std_tmp.path().to_path_buf(),
+        true,
+    );
+    assert_eq!(cli_portable.mode(), StorageMode::Portable);
+    assert!(cli_portable.is_portable());
+    assert!(cli_portable.is_forced_by_cli());
+    assert_eq!(
+        cli_portable.config_path(),
+        exe_tmp.path().join(PORTABLE_DATA_DIR_NAME).join("config.json")
+    );
+    assert_eq!(
+        cli_portable.undo_dir(),
+        exe_tmp.path().join(PORTABLE_DATA_DIR_NAME).join("undo")
+    );
+
+    // 3. `portable.flag` marker triggers Portable mode
+    let alt_marker = exe_tmp.path().join(PORTABLE_MARKER_ALT_FILE);
+    fs::write(&alt_marker, "").unwrap();
+    let from_alt = StorageLayout::resolve(
+        Some(exe_tmp.path().to_path_buf()),
+        std_tmp.path().to_path_buf(),
+        false,
+    );
+    assert!(from_alt.is_portable());
+    fs::remove_file(&alt_marker).unwrap();
+
+    // 4. Existing `data/config.json` triggers Portable mode even without marker file
+    let data_dir = exe_tmp.path().join(PORTABLE_DATA_DIR_NAME);
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(data_dir.join("config.json"), "{}").unwrap();
+    let from_data_cfg = StorageLayout::resolve(
+        Some(exe_tmp.path().to_path_buf()),
+        std_tmp.path().to_path_buf(),
+        false,
+    );
+    assert!(from_data_cfg.is_portable());
+}
+
+#[test]
+fn test_portable_mode_switch_roundtrip_and_undo_migration() {
+    let exe_tmp = tempdir().unwrap();
+    let std_tmp = tempdir().unwrap();
+
+    let cfg = AppConfig {
+        pair_renaming: true,
+        window_width: 1360.0,
+        ..Default::default()
+    };
+
+    // Seed Standard mode with one undo batch
+    let initial = StorageLayout::resolve(
+        Some(exe_tmp.path().to_path_buf()),
+        std_tmp.path().to_path_buf(),
+        false,
+    );
+    assert_eq!(initial.mode(), StorageMode::Standard);
+    let std_undo = UndoStore::with_dir(initial.undo_dir());
+    std_undo
+        .record_batch(
+            BatchMode::Rename,
+            &[barenamer::core::executor::BatchOperation {
+                src: exe_tmp.path().join("old.txt"),
+                dst: exe_tmp.path().join("new.txt"),
+                is_dir: false,
+            }],
+        )
+        .unwrap();
+
+    // Switch Standard -> Portable
+    let portable = initial.switch_mode(StorageMode::Portable, &cfg).unwrap();
+    assert!(portable.is_portable());
+    assert!(exe_tmp.path().join(PORTABLE_MARKER_FILE).is_file());
+    assert!(portable.config_path().is_file());
+    let loaded_portable = AppConfig::load_from(&portable.config_path());
+    assert!(loaded_portable.pair_renaming);
+    assert_eq!(loaded_portable.window_width, 1360.0);
+
+    // Undo batch was migrated into `<exe_dir>/data/undo`
+    let portable_undo = UndoStore::with_dir(portable.undo_dir());
+    assert_eq!(portable_undo.list_batches().unwrap().len(), 1);
+
+    // Next fresh launch auto-detects Portable mode
+    let relaunched = StorageLayout::resolve(
+        Some(exe_tmp.path().to_path_buf()),
+        std_tmp.path().to_path_buf(),
+        false,
+    );
+    assert_eq!(relaunched.mode(), StorageMode::Portable);
+
+    // Record a second batch while in Portable mode
+    portable_undo
+        .record_batch(
+            BatchMode::Rename,
+            &[barenamer::core::executor::BatchOperation {
+                src: exe_tmp.path().join("p1.txt"),
+                dst: exe_tmp.path().join("p2.txt"),
+                is_dir: false,
+            }],
+        )
+        .unwrap();
+    assert_eq!(portable_undo.list_batches().unwrap().len(), 2);
+
+    // Switch Portable -> Standard
+    let back_to_std = portable.switch_mode(StorageMode::Standard, &cfg).unwrap();
+    assert_eq!(back_to_std.mode(), StorageMode::Standard);
+    assert!(!exe_tmp.path().join(PORTABLE_MARKER_FILE).exists());
+    assert!(!exe_tmp
+        .path()
+        .join(PORTABLE_DATA_DIR_NAME)
+        .join("config.json")
+        .exists());
+    assert!(back_to_std.config_path().is_file());
+    // Both undo batches now exist in Standard undo dir
+    let std_undo_after = UndoStore::with_dir(back_to_std.undo_dir());
+    assert_eq!(std_undo_after.list_batches().unwrap().len(), 2);
+
+    // Next fresh launch auto-detects Standard mode
+    let relaunched_std = StorageLayout::resolve(
+        Some(exe_tmp.path().to_path_buf()),
+        std_tmp.path().to_path_buf(),
+        false,
+    );
+    assert_eq!(relaunched_std.mode(), StorageMode::Standard);
 }

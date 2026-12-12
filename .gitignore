@@ -3,9 +3,13 @@
 **/*.rs.bk
 *.pdb
 
-# Local fallback runtime artifacts
+# Local fallback & portable runtime artifacts
 .barenamer_config.json
+.barenamer_data/
 .barenamer_undo/
+/portable
+/portable.flag
+/data/
 
 # OS & editor files
 .DS_Store

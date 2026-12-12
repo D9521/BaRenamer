@@ -1,4 +1,9 @@
-//! Persistent user configuration & window geometry stored at `%LOCALAPPDATA%\BaRenamer\config.json`.
+//! Persistent user configuration, window geometry, and Standard/Portable storage layout.
+//!
+//! - Standard mode: `%LOCALAPPDATA%\BaRenamer\{config.json, undo\}`
+//! - Portable mode: `<exe_dir>\data\{config.json, undo\}` (enabled via UI toggle,
+//!   a `portable` / `portable.flag` marker beside the executable, existing `data/config.json`,
+//!   or `--portable` CLI flag).
 
 use crate::core::error::CoreError;
 use crate::core::pipeline::MethodNode;
@@ -6,6 +11,243 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Marker file placed beside `BaRenamer.exe` to enable Portable Mode.
+pub const PORTABLE_MARKER_FILE: &str = "portable";
+/// Alternative marker file name recognized for Portable Mode.
+pub const PORTABLE_MARKER_ALT_FILE: &str = "portable.flag";
+/// Subdirectory beside `BaRenamer.exe` storing portable `config.json` and `undo/`.
+pub const PORTABLE_DATA_DIR_NAME: &str = "data";
+pub const CONFIG_FILE_NAME: &str = "config.json";
+pub const UNDO_DIR_NAME: &str = "undo";
+
+/// Where BaRenamer stores its configuration and undo journal files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageMode {
+    /// OS per-user application data directory (`%LOCALAPPDATA%\BaRenamer` on Windows).
+    Standard,
+    /// Self-contained `<exe_dir>\data` directory beside the executable.
+    Portable,
+}
+
+/// Immutable descriptor of active Standard vs. Portable storage locations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageLayout {
+    mode: StorageMode,
+    exe_dir: Option<PathBuf>,
+    standard_data_dir: PathBuf,
+    portable_forced_by_cli: bool,
+}
+
+impl StorageLayout {
+    /// Returns the OS standard per-user data directory (`%LOCALAPPDATA%\BaRenamer` on Windows).
+    pub fn standard_data_dir_default() -> PathBuf {
+        ProjectDirs::from("com", "BaRenamer", "BaRenamer")
+            .map(|p| p.data_local_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(".barenamer_data"))
+    }
+
+    /// Deterministically resolves the active storage layout from explicit inputs.
+    pub fn resolve(
+        exe_dir: Option<PathBuf>,
+        standard_data_dir: PathBuf,
+        force_portable_cli: bool,
+    ) -> Self {
+        let has_portable_trigger = exe_dir.as_deref().is_some_and(has_portable_markers);
+        let mode = if exe_dir.is_some() && (force_portable_cli || has_portable_trigger) {
+            StorageMode::Portable
+        } else {
+            StorageMode::Standard
+        };
+        Self {
+            mode,
+            exe_dir,
+            standard_data_dir,
+            portable_forced_by_cli: force_portable_cli && mode == StorageMode::Portable,
+        }
+    }
+
+    /// Detects the active storage layout for the running executable.
+    pub fn detect_runtime(force_portable_cli: bool) -> Self {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        Self::resolve(exe_dir, Self::standard_data_dir_default(), force_portable_cli)
+    }
+
+    pub fn mode(&self) -> StorageMode {
+        self.mode
+    }
+
+    pub fn is_portable(&self) -> bool {
+        self.mode == StorageMode::Portable
+    }
+
+    pub fn is_forced_by_cli(&self) -> bool {
+        self.portable_forced_by_cli
+    }
+
+    pub fn portable_data_dir(&self) -> Option<PathBuf> {
+        self.exe_dir
+            .as_ref()
+            .map(|dir| dir.join(PORTABLE_DATA_DIR_NAME))
+    }
+
+    pub fn portable_marker_path(&self) -> Option<PathBuf> {
+        self.exe_dir
+            .as_ref()
+            .map(|dir| dir.join(PORTABLE_MARKER_FILE))
+    }
+
+    pub fn standard_data_dir(&self) -> &Path {
+        &self.standard_data_dir
+    }
+
+    /// Active root data directory for config and undo journals.
+    pub fn active_data_dir(&self) -> PathBuf {
+        match self.mode {
+            StorageMode::Portable => self
+                .portable_data_dir()
+                .unwrap_or_else(|| self.standard_data_dir.clone()),
+            StorageMode::Standard => self.standard_data_dir.clone(),
+        }
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.active_data_dir().join(CONFIG_FILE_NAME)
+    }
+
+    pub fn undo_dir(&self) -> PathBuf {
+        self.active_data_dir().join(UNDO_DIR_NAME)
+    }
+
+    /// Human-readable label for Settings footer display.
+    pub fn display_config_path(&self) -> String {
+        let prefix = if self.is_portable() {
+            "便攜模式"
+        } else {
+            "本機模式"
+        };
+        format!("{prefix} · {}", self.config_path().display())
+    }
+
+    /// Switches between `Standard` and `Portable` storage, persisting `current_config` and
+    /// migrating `.jsonl` undo journals non-destructively. Returns a new `StorageLayout`.
+    pub fn switch_mode(
+        &self,
+        target_mode: StorageMode,
+        current_config: &AppConfig,
+    ) -> Result<Self, CoreError> {
+        match target_mode {
+            StorageMode::Portable => {
+                let exe_dir = self.exe_dir.as_ref().ok_or_else(|| {
+                    CoreError::io(
+                        Path::new("."),
+                        std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            "無法取得程式所在目錄以啟用便攜模式",
+                        ),
+                    )
+                })?;
+                let data_dir = exe_dir.join(PORTABLE_DATA_DIR_NAME);
+                fs::create_dir_all(&data_dir).map_err(|e| CoreError::io(&data_dir, e))?;
+
+                let marker_path = exe_dir.join(PORTABLE_MARKER_FILE);
+                if !marker_path.exists() {
+                    fs::write(
+                        &marker_path,
+                        "BaRenamer Portable Mode marker. Delete this file (and data/config.json) to return to Standard Mode.\n",
+                    )
+                    .map_err(|e| CoreError::io(&marker_path, e))?;
+                }
+
+                let dst_config = data_dir.join(CONFIG_FILE_NAME);
+                current_config.save_to(&dst_config)?;
+
+                let src_undo = self.standard_data_dir.join(UNDO_DIR_NAME);
+                let dst_undo = data_dir.join(UNDO_DIR_NAME);
+                copy_missing_undo_journals(&src_undo, &dst_undo)?;
+
+                Ok(Self {
+                    mode: StorageMode::Portable,
+                    exe_dir: self.exe_dir.clone(),
+                    standard_data_dir: self.standard_data_dir.clone(),
+                    portable_forced_by_cli: self.portable_forced_by_cli,
+                })
+            }
+            StorageMode::Standard => {
+                let dst_config = self.standard_data_dir.join(CONFIG_FILE_NAME);
+                current_config.save_to(&dst_config)?;
+
+                if let Some(exe_dir) = &self.exe_dir {
+                    let src_undo = exe_dir.join(PORTABLE_DATA_DIR_NAME).join(UNDO_DIR_NAME);
+                    let dst_undo = self.standard_data_dir.join(UNDO_DIR_NAME);
+                    copy_missing_undo_journals(&src_undo, &dst_undo)?;
+
+                    for removable in [
+                        exe_dir.join(PORTABLE_MARKER_FILE),
+                        exe_dir.join(PORTABLE_MARKER_ALT_FILE),
+                        exe_dir.join(PORTABLE_DATA_DIR_NAME).join(CONFIG_FILE_NAME),
+                    ] {
+                        remove_file_if_exists(&removable)?;
+                    }
+                }
+
+                Ok(Self {
+                    mode: StorageMode::Standard,
+                    exe_dir: self.exe_dir.clone(),
+                    standard_data_dir: self.standard_data_dir.clone(),
+                    portable_forced_by_cli: false,
+                })
+            }
+        }
+    }
+}
+
+fn has_portable_markers(exe_dir: &Path) -> bool {
+    exe_dir.join(PORTABLE_MARKER_FILE).is_file()
+        || exe_dir.join(PORTABLE_MARKER_ALT_FILE).is_file()
+        || exe_dir
+            .join(PORTABLE_DATA_DIR_NAME)
+            .join(CONFIG_FILE_NAME)
+            .is_file()
+}
+
+fn remove_file_if_exists(path: &Path) -> Result<(), CoreError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CoreError::io(path, e)),
+    }
+}
+
+fn copy_missing_undo_journals(src_dir: &Path, dst_dir: &Path) -> Result<(), CoreError> {
+    if !src_dir.is_dir() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(src_dir).map_err(|e| CoreError::io(src_dir, e))?;
+    let mut created_dst = false;
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        if !src_path.is_file()
+            || src_path.extension().and_then(|e| e.to_str()) != Some("jsonl")
+        {
+            continue;
+        }
+        let Some(file_name) = src_path.file_name() else {
+            continue;
+        };
+        if !created_dst {
+            fs::create_dir_all(dst_dir).map_err(|e| CoreError::io(dst_dir, e))?;
+            created_dst = true;
+        }
+        let dst_path = dst_dir.join(file_name);
+        if !dst_path.exists() {
+            fs::copy(&src_path, &dst_path).map_err(|e| CoreError::io(&dst_path, e))?;
+        }
+    }
+    Ok(())
+}
 
 /// How to handle illegal Windows filename characters (`<>:"/\|?*`) produced by tags/rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -111,11 +353,9 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// Returns the default config file path (`%LOCALAPPDATA%\BaRenamer\config.json` on Windows).
+    /// Returns the default standard config file path (`%LOCALAPPDATA%\BaRenamer\config.json` on Windows).
     pub fn default_path() -> PathBuf {
-        ProjectDirs::from("com", "BaRenamer", "BaRenamer")
-            .map(|p| p.data_local_dir().join("config.json"))
-            .unwrap_or_else(|| PathBuf::from(".barenamer_config.json"))
+        StorageLayout::standard_data_dir_default().join(CONFIG_FILE_NAME)
     }
 
     /// Loads config from `path`, gracefully falling back to defaults if missing or corrupt.

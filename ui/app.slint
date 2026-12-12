@@ -34,7 +34,8 @@ export {
 }
 
 export component AppWindow inherits Window {
-    title: "BaRenamer — 高性能批量重命名工具";
+    in-out property <bool> portable-mode: false;
+    title: root.portable-mode ? "BaRenamer [Portable] — 高性能批量重命名工具" : "BaRenamer — 高性能批量重命名工具";
     icon: @image-url("../assets/icon_64.png");
     preferred-width: 1280px;
     preferred-height: 780px;
@@ -120,6 +121,8 @@ export component AppWindow inherits Window {
     callback open-settings();
     callback save-settings(SettingsData);
     callback toggle-context-menu();
+    callback toggle-portable-mode();
+    callback open-config-folder();
     callback open-undo-folder();
     callback clear-undo-history();
     callback request-start-batch();
@@ -416,6 +419,8 @@ export component AppWindow inherits Window {
             root.save-settings(d);
         }
         toggle-context-menu => { root.toggle-context-menu(); }
+        toggle-portable-mode => { root.toggle-portable-mode(); }
+        open-config-folder => { root.open-config-folder(); }
         open-undo-folder => { root.open-undo-folder(); }
         clear-undo-history => { root.clear-undo-history(); }
     }
