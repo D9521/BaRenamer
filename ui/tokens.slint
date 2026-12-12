@@ -1,0 +1,77 @@
+// BA (Blue Archive) style tokens derived strictly from Tommhy0/ba-frontend-style v3.3.3,
+// with performance-first degradations (solid surfaces, 1px borders, zero blur/shadows/bitmaps).
+
+export global BaTokens {
+    // --- Surfaces & Canvas ---
+    out property <color> canvas-bg: #EAF4FB;
+    out property <color> paper-bg: #FFFFFF;
+    out property <color> zebra-bg: #F3F8FC;
+    out property <color> inset-slot-bg: #E5E9EC;
+    out property <color> popup-bg: #F0F0F0;
+    out property <color> dialog-header-bg: #EEF3F4;
+    out property <color> scrim: #00000080;
+
+    // --- Brand Structure & Ink (navy/ink never used as clickable button fill) ---
+    out property <color> navy: #2D4C72;
+    out property <color> ink: #2D4664;
+    out property <color> icon: #466397;
+    out property <color> muted: #4C5866;
+    out property <color> muted-alt: #5A626E;
+
+    // --- Official BA v3.3.2 4-Color Button Fills + Precomputed Hover/Active ---
+    out property <color> cyan: #72DAFF;
+    out property <color> cyan-hover: #8AE1FF;
+    out property <color> cyan-active: #56CBEF;
+    out property <color> btn-pale: #EAF4FF;
+    out property <color> btn-pale-hover: #D6ECFF;
+    out property <color> btn-pale-active: #C2E2FF;
+    out property <color> btn-white: #FFFFFF;
+    out property <color> btn-white-hover: #F2F8FC;
+    out property <color> btn-white-active: #E3EFF7;
+    out property <color> btn-yellow: #FFD340;
+    out property <color> btn-yellow-hover: #FFDF6B;
+    out property <color> btn-yellow-active: #F2C024;
+
+    // --- Accent Line ---
+    out property <color> yellow-line: #FFEE00EF;
+
+    // --- Crisp 1px Borders & Disabled ---
+    out property <color> line: #D4E2EB;
+    out property <color> panel-border: #DCE9F2;
+    out property <color> input-border: #A6BFD1;
+    out property <color> disabled-bg: #DCE3E9;
+    out property <color> disabled-fg: #617386;
+
+    // --- Semantic Status Colors (text, 3px left bar, subtle tint ONLY; never button fill) ---
+    out property <color> status-ready-fg: #0C7BB3;
+    out property <color> status-ready-bg: #EBF8FF;
+    out property <color> status-ready-bar: #72DAFF;
+
+    out property <color> status-warn-fg: #9A6300;
+    out property <color> status-warn-bg: #FFF9E6;
+    out property <color> status-warn-bar: #FFD340;
+
+    out property <color> status-err-fg: #913333;
+    out property <color> status-err-bg: #FDF2F2;
+    out property <color> status-err-border: #A33B3B;
+    out property <color> status-err-bar: #C94A4A;
+
+    out property <color> status-ok-fg: #1D7A4C;
+    out property <color> status-ok-bg: #EDF8F2;
+    out property <color> status-ok-bar: #2EA067;
+
+    // --- Typography (Native Windows 10 fonts, zero embedded font bloat) ---
+    out property <string> font-ui: "Microsoft JhengHei UI";
+    out property <string> font-mono: "Consolas";
+
+    out property <length> font-title: 17px;
+    out property <length> font-section: 12.5px;
+    out property <length> font-body: 12.5px;
+    out property <length> font-table: 12.5px;
+    out property <length> font-small: 11.5px;
+
+    // --- Spacing & Density ---
+    out property <length> row-height: 30px;
+    out property <length> radius-sm: 3px;
+    out property <length> radius-md: 5px;
+}

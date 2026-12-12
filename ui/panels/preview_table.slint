@@ -1,0 +1,565 @@
+// Right main panel: virtualized ListView preview table engineered to fit cleanly >= 960px
+// with zero right-edge overflow, quick status filter, clear-filter button, and bottom inspector.
+
+import { ListView } from "std-widgets.slint";
+import { BaTokens } from "../tokens.slint";
+import { PreviewRowData } from "../types.slint";
+import {
+    BaCheckbox,
+    BaChevronIcon,
+    BaFlatButton,
+    BaInput,
+    BaMiniButton,
+    BaSectionBadge,
+    BaSegment3,
+} from "../components.slint";
+
+component SortHeaderCell inherits Rectangle {
+    in property <string> label;
+    in property <int> col-id;
+    in property <int> active-col;
+    in property <bool> asc;
+    callback sort-clicked(int);
+
+    height: 28px;
+    background: ta.has-hover ? BaTokens.btn-pale : transparent;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 4px;
+        spacing: 3px;
+        alignment: start;
+
+        Text {
+            text: root.label;
+            font-family: BaTokens.font-ui;
+            font-size: BaTokens.font-small;
+            font-weight: 700;
+            color: root.active-col == root.col-id ? BaTokens.navy : BaTokens.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.active-col == root.col-id : Rectangle {
+            width: 10px;
+            BaChevronIcon {
+                y: (parent.height - self.height) / 2;
+                dir: root.asc ? 2 : 0;
+                icon-color: BaTokens.navy;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.sort-clicked(root.col-id); }
+    }
+}
+
+export component PreviewTablePanel inherits Rectangle {
+    in property <[PreviewRowData]> rows;
+    in property <int> total-files: 0;
+    in property <int> visible-files: 0;
+    in-out property <string> filter-text: "";
+    in property <int> status-filter: 0; // 0=All, 1=ChangedOnly, 2=IssuesOnly
+    in property <int> sort-col: 0;
+    in property <bool> sort-asc: true;
+    in property <int> selected-row: -1;
+
+    // Full untruncated detail for the selected row
+    in property <string> inspector-orig: "";
+    in property <string> inspector-new: "";
+    in property <string> inspector-dir: "";
+    in property <string> inspector-meta: "";
+
+    callback filter-changed(string);
+    callback status-filter-changed(int);
+    callback sort-clicked(int);
+    callback toggle-row-enabled(int);
+    callback select-row(int);
+    callback select-all();
+    callback deselect-all();
+    callback invert-selection();
+    callback remove-selected-row();
+    callback remove-unchanged-rows();
+    callback move-selected-up();
+    callback move-selected-down();
+    callback reveal-selected-in-explorer();
+
+    public function focus-filter() {
+        filter-input.focus-input();
+    }
+
+    background: BaTokens.canvas-bg;
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 4px;
+        padding-right: 10px;
+        spacing: 7px;
+
+        // Top Filter + Quick Status Filter Bar (compact min-width so never overflows!)
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: stretch;
+
+            BaSectionBadge {
+                text: "即時預覽";
+                width: 86px;
+            }
+
+            filter-input := BaInput {
+                horizontal-stretch: 1;
+                min-width: 110px;
+                text <=> root.filter-text;
+                placeholder: "篩選原檔名、新檔名或目錄… (Ctrl+F)";
+                edited(t) => { root.filter-changed(t); }
+            }
+
+            if root.filter-text != "" : BaMiniButton {
+                height: 28px;
+                icon-kind: 3;
+                clicked => {
+                    root.filter-text = "";
+                    root.filter-changed("");
+                }
+            }
+
+            BaSegment3 {
+                width: 168px;
+                opt0: "全部";
+                opt1: "有變更";
+                opt2: "衝突";
+                selected: root.status-filter;
+                changed(v) => { root.status-filter-changed(v); }
+            }
+
+            if root.total-files > 0 : Text {
+                text: root.visible-files + "/" + root.total-files;
+                font-family: BaTokens.font-mono;
+                font-size: 11px;
+                font-weight: 700;
+                color: BaTokens.muted;
+                vertical-alignment: center;
+            }
+        }
+
+        // Compact Row Operations Toolbar (right-aligned Open Location!)
+        HorizontalLayout {
+            spacing: 4px;
+
+            BaFlatButton { text: "全選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.select-all(); } }
+            BaFlatButton { text: "全不選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.deselect-all(); } }
+            BaFlatButton { text: "反選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.invert-selection(); } }
+
+            Rectangle { width: 1px; background: BaTokens.line; }
+
+            BaFlatButton { text: "上移"; height: 24px; font-size: 11px; enabled: root.selected-row > 0; clicked => { root.move-selected-up(); } }
+            BaFlatButton { text: "下移"; height: 24px; font-size: 11px; enabled: root.selected-row >= 0 && root.selected-row + 1 < root.visible-files; clicked => { root.move-selected-down(); } }
+            BaFlatButton { text: "移除"; height: 24px; font-size: 11px; enabled: root.selected-row >= 0; clicked => { root.remove-selected-row(); } }
+            BaFlatButton { text: "清無變更"; height: 24px; font-size: 11px; enabled: root.total-files > 0; clicked => { root.remove-unchanged-rows(); } }
+
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+
+            BaFlatButton {
+                text: "開啟位置";
+                height: 24px;
+                font-size: 11px;
+                variant: 1;
+                enabled: root.selected-row >= 0;
+                clicked => { root.reveal-selected-in-explorer(); }
+            }
+        }
+
+        // Main Table Container
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: BaTokens.panel-border;
+            background: BaTokens.paper-bg;
+            clip: true;
+
+            VerticalLayout {
+                // Table Header Row
+                Rectangle {
+                    height: 30px;
+                    background: BaTokens.dialog-header-bg;
+
+                    HorizontalLayout {
+                        padding-left: 3px;
+                        padding-right: 14px;
+
+                        Rectangle {
+                            width: 32px;
+                            Text {
+                                text: "啟用";
+                                font-family: BaTokens.font-ui;
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: BaTokens.muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        SortHeaderCell {
+                            horizontal-stretch: 3;
+                            min-width: 90px;
+                            label: "原檔名";
+                            col-id: 1;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            horizontal-stretch: 3;
+                            min-width: 90px;
+                            label: "新檔名（預覽）";
+                            col-id: 2;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            width: 78px;
+                            label: "狀態";
+                            col-id: 6;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            width: 106px;
+                            label: "修改時間";
+                            col-id: 3;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            width: 68px;
+                            label: "大小";
+                            col-id: 4;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            horizontal-stretch: 2;
+                            min-width: 64px;
+                            label: "所在目錄";
+                            col-id: 5;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: BaTokens.line; }
+
+                // Empty State
+                if root.total-files == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    background: BaTokens.paper-bg;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        padding: 16px;
+                        Text {
+                            text: "將檔案或資料夾直接拖放至此處";
+                            font-family: BaTokens.font-ui;
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "支援 Ctrl+O 加入檔案、Ctrl+Shift+O 加入資料夾，或於「設定」註冊 Windows 右鍵選單";
+                            font-family: BaTokens.font-ui;
+                            font-size: 12px;
+                            color: BaTokens.muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Empty Filter Match State
+                if root.total-files > 0 && root.visible-files == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    background: BaTokens.paper-bg;
+                    Text {
+                        text: "目前篩選條件下沒有符合的項目（原有項目與勾選狀態均已保留）";
+                        font-family: BaTokens.font-ui;
+                        font-size: 12.5px;
+                        color: BaTokens.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Virtualized ListView
+                if root.visible-files > 0 : ListView {
+                    vertical-stretch: 1;
+
+                    for row[idx] in root.rows : Rectangle {
+                        height: BaTokens.row-height;
+                        background: row.selected
+                            ? #D8F1FF
+                            : row.status-code >= 4
+                                ? BaTokens.status-err-bg
+                                : (mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg);
+
+                        TouchArea {
+                            clicked => { root.select-row(idx); }
+                        }
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: 100%;
+                            height: 1px;
+                            background: row.selected ? BaTokens.cyan : #E8F0F5;
+                        }
+
+                        HorizontalLayout {
+                            padding-right: 4px;
+
+                            Rectangle {
+                                width: 3px;
+                                background: row.selected
+                                    ? BaTokens.navy
+                                    : row.status-code >= 4
+                                        ? BaTokens.status-err-bar
+                                        : row.status-code == 2
+                                            ? BaTokens.status-warn-bar
+                                            : row.status-code == 1
+                                                ? BaTokens.status-ready-bar
+                                                : transparent;
+                            }
+
+                            Rectangle {
+                                width: 32px;
+                                BaCheckbox {
+                                    x: 7px;
+                                    y: 3px;
+                                    checked: row.enabled;
+                                    toggled(_) => { root.toggle-row-enabled(idx); }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 3;
+                                min-width: 90px;
+                                clip: true;
+                                Text {
+                                    x: 6px;
+                                    width: parent.width - 10px;
+                                    height: 100%;
+                                    text: row.orig-name;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: BaTokens.font-table;
+                                    color: row.enabled ? BaTokens.ink : BaTokens.disabled-fg;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 3;
+                                min-width: 90px;
+                                clip: true;
+                                Text {
+                                    x: 6px;
+                                    width: parent.width - 10px;
+                                    height: 100%;
+                                    text: row.new-name;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: BaTokens.font-table;
+                                    font-weight: row.changed || row.status-code >= 4 ? 700 : 400;
+                                    color: row.status-code >= 4
+                                        ? BaTokens.status-err-fg
+                                        : row.status-code == 2
+                                            ? BaTokens.status-warn-fg
+                                            : row.changed
+                                                ? BaTokens.status-ready-fg
+                                                : BaTokens.muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 78px;
+                                Rectangle {
+                                    x: 3px;
+                                    y: 4px;
+                                    width: parent.width - 6px;
+                                    height: 21px;
+                                    border-radius: 3px;
+                                    background: row.status-code >= 4
+                                        ? #FADADA
+                                        : row.status-code == 2
+                                            ? BaTokens.status-warn-bg
+                                            : row.status-code == 1
+                                                ? BaTokens.status-ready-bg
+                                                : transparent;
+
+                                    Text {
+                                        text: row.status-text;
+                                        font-family: BaTokens.font-ui;
+                                        font-size: 11px;
+                                        font-weight: row.status-code != 0 ? 700 : 400;
+                                        color: row.status-code >= 4
+                                            ? BaTokens.status-err-fg
+                                            : row.status-code == 2
+                                                ? BaTokens.status-warn-fg
+                                                : row.status-code == 1
+                                                    ? BaTokens.status-ready-fg
+                                                    : BaTokens.muted;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 106px;
+                                clip: true;
+                                Text {
+                                    x: 4px;
+                                    width: parent.width - 6px;
+                                    height: 100%;
+                                    text: row.modified-text;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: 11px;
+                                    color: BaTokens.muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 68px;
+                                clip: true;
+                                Text {
+                                    x: 2px;
+                                    width: parent.width - 8px;
+                                    height: 100%;
+                                    text: row.size-text;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: 11px;
+                                    color: BaTokens.muted;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 2;
+                                min-width: 64px;
+                                clip: true;
+                                Text {
+                                    x: 6px;
+                                    width: parent.width - 10px;
+                                    height: 100%;
+                                    text: row.detail-text != "" ? row.detail-text : row.dir-path;
+                                    font-family: BaTokens.font-ui;
+                                    font-size: 11px;
+                                    color: row.detail-text != "" ? BaTokens.status-err-fg : BaTokens.muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Selected-Row Full Detail Inspector Bar
+        if root.selected-row >= 0 && root.inspector-orig != "" : Rectangle {
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: BaTokens.line;
+            background: BaTokens.paper-bg;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "原名稱：";
+                        font-family: BaTokens.font-ui;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: BaTokens.muted;
+                        width: 48px;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.inspector-orig;
+                        font-family: BaTokens.font-mono;
+                        font-size: 11.5px;
+                        color: BaTokens.ink;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "→";
+                        font-family: BaTokens.font-mono;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: BaTokens.icon;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.inspector-new;
+                        font-family: BaTokens.font-mono;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: BaTokens.status-ready-fg;
+                        overflow: elide;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "路徑：";
+                        font-family: BaTokens.font-ui;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: BaTokens.muted;
+                        width: 48px;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.inspector-dir;
+                        font-family: BaTokens.font-ui;
+                        font-size: 11px;
+                        color: BaTokens.muted;
+                        overflow: elide;
+                    }
+                    if root.inspector-meta != "" : Text {
+                        text: root.inspector-meta;
+                        font-family: BaTokens.font-mono;
+                        font-size: 11px;
+                        color: BaTokens.navy;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,97 @@
+//! Native OS window hooks via Slint's `winit_030` accessor:
+//! - Drag-and-Drop (`WindowEvent::DroppedFile`)
+//! - Live Window Geometry persistence (`Resized`, `Moved`, `CloseRequested`, restore on startup)
+
+use barenamer::core::config::AppConfig;
+use slint::winit_030::winit::dpi::{LogicalSize, PhysicalPosition};
+use slint::winit_030::winit::event::WindowEvent;
+use slint::winit_030::{EventResult, WinitWindowAccessor};
+use slint::{ComponentHandle, LogicalSize as SlintLogicalSize, Window};
+use std::path::PathBuf;
+
+/// Captured window geometry snapshot.
+#[derive(Debug, Clone, Copy)]
+pub struct WindowGeometry {
+    pub width: f32,
+    pub height: f32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
+}
+
+/// Restores saved window width, height, position (clamped to valid monitors), and maximized state.
+pub fn apply_saved_window_geometry<C: ComponentHandle>(app: &C, config: &AppConfig) {
+    if !config.remember_window_geometry {
+        return;
+    }
+    let (w, h, _left) = config.sanitized_dimensions();
+    let window: &Window = app.window();
+    window.set_size(SlintLogicalSize::new(w, h));
+
+    let saved_x = config.window_x;
+    let saved_y = config.window_y;
+    let saved_max = config.window_maximized;
+
+    let _ = window.with_winit_window(|winit_win| {
+        let _ = winit_win.request_inner_size(LogicalSize::new(w as f64, h as f64));
+        if let (Some(px), Some(py)) = (saved_x, saved_y) {
+            // Clamp to a sane visible range so disconnecting a secondary monitor never hides the window.
+            let visible = winit_win.available_monitors().any(|m| {
+                let pos = m.position();
+                let sz = m.size();
+                px >= pos.x - 100
+                    && px <= pos.x + sz.width as i32 - 120
+                    && py >= pos.y - 20
+                    && py <= pos.y + sz.height as i32 - 120
+            });
+            if visible {
+                winit_win.set_outer_position(PhysicalPosition::new(px, py));
+            }
+        }
+        if saved_max {
+            winit_win.set_maximized(true);
+        }
+    });
+}
+
+/// Installs native Windows file/folder drop + geometry tracking + close hook on `window`.
+pub fn attach_window_hooks<C, FDrop, FGeom, FClose>(
+    app: &C,
+    on_dropped: FDrop,
+    on_geometry: FGeom,
+    on_close: FClose,
+) where
+    C: ComponentHandle,
+    FDrop: Fn(PathBuf) + 'static,
+    FGeom: Fn(WindowGeometry) + 'static,
+    FClose: Fn() + 'static,
+{
+    let window: &Window = app.window();
+    window.on_winit_window_event(move |slint_win, event| match event {
+        WindowEvent::DroppedFile(path) => {
+            on_dropped(path.clone());
+            EventResult::PreventDefault
+        }
+        WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+            let maximized = slint_win.is_maximized();
+            let scale = slint_win.scale_factor().max(0.5);
+            let inner = slint_win.size();
+            let logical_w = inner.width as f32 / scale;
+            let logical_h = inner.height as f32 / scale;
+            let pos = slint_win.position();
+            on_geometry(WindowGeometry {
+                width: logical_w,
+                height: logical_h,
+                x: Some(pos.x),
+                y: Some(pos.y),
+                maximized,
+            });
+            EventResult::Propagate
+        }
+        WindowEvent::CloseRequested => {
+            on_close();
+            EventResult::Propagate
+        }
+        _ => EventResult::Propagate,
+    });
+}

@@ -1,0 +1,814 @@
+// Modal dialogs in lightweight BA style with polished footer padding/vertical centering
+// and smooth ScrollView scrolling in TagBrowserDialog (no height:0px ListView items!).
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { BaTokens } from "../tokens.slint";
+import { FailureItem, TagCatalogItem, UndoBatchItem, UndoOpRow } from "../types.slint";
+import {
+    BaCheckbox,
+    BaCloseIcon,
+    BaFlatButton,
+    BaInput,
+    BaSegment3,
+    BaSegment4,
+    BaSkewButton,
+} from "../components.slint";
+
+export component AddFolderDialog inherits Rectangle {
+    in-out property <bool> recursive: true;
+    in-out property <string> extensions: "";
+    in-out property <int> import-mode: 0; // 0=Files only, 1=Folders only, 2=Both
+
+    callback cancel();
+    callback confirm(bool, string, int);
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: 450px;
+        height: 292px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 50px;
+                background: BaTokens.dialog-header-bg;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: "加入資料夾選項";
+                        font-family: BaTokens.font-ui;
+                        font-size: 15px;
+                        font-weight: 800;
+                        color: BaTokens.navy;
+                        horizontal-alignment: center;
+                    }
+                    Rectangle {
+                        width: 44px;
+                        height: 3px;
+                        x: (parent.width - self.width) / 2;
+                        background: BaTokens.yellow-line;
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 18px;
+                spacing: 12px;
+
+                BaCheckbox {
+                    label: "遞迴掃描所有子資料夾";
+                    checked: root.recursive;
+                    toggled(v) => { root.recursive = v; }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "副檔名過濾（留空匯入全部，例如：jpg, png, mp4）：";
+                        font-family: BaTokens.font-ui;
+                        font-size: BaTokens.font-small;
+                        color: BaTokens.ink;
+                    }
+                    BaInput {
+                        text <=> root.extensions;
+                        placeholder: "jpg, png, raw";
+                        mono: true;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: "匯入目標類型：";
+                        font-family: BaTokens.font-ui;
+                        font-size: BaTokens.font-small;
+                        color: BaTokens.ink;
+                    }
+                    BaSegment3 {
+                        opt0: "僅檔案";
+                        opt1: "僅資料夾";
+                        opt2: "檔案與資料夾";
+                        selected: root.import-mode;
+                        changed(v) => { root.import-mode = v; }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 56px;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    BaFlatButton {
+                        text: "取消";
+                        variant: 0;
+                        height: 32px;
+                        min-width: 72px;
+                        clicked => { root.cancel(); }
+                    }
+                    BaSkewButton {
+                        text: "選擇資料夾…";
+                        variant: 1;
+                        width: 124px;
+                        height: 32px;
+                        clicked => { root.confirm(root.recursive, root.extensions, root.import-mode); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component BatchConfirmDialog inherits Rectangle {
+    in property <string> mode-label: "重新命名";
+    in property <int> change-count: 0;
+    in property <string> target-info: "";
+    in-out property <bool> skip-future-confirm: false;
+
+    callback cancel();
+    callback confirm(bool);
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: 460px;
+        height: 256px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 50px;
+                background: BaTokens.dialog-header-bg;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: "確認執行批處理";
+                        font-family: BaTokens.font-ui;
+                        font-size: 15px;
+                        font-weight: 800;
+                        color: BaTokens.navy;
+                        horizontal-alignment: center;
+                    }
+                    Rectangle {
+                        width: 44px;
+                        height: 3px;
+                        x: (parent.width - self.width) / 2;
+                        background: BaTokens.yellow-line;
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 18px;
+                spacing: 9px;
+
+                Text {
+                    text: "即將以「" + root.mode-label + "」模式處理 " + root.change-count + " 個檔案／資料夾。";
+                    font-family: BaTokens.font-ui;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: BaTokens.ink;
+                    wrap: word-wrap;
+                }
+
+                if root.target-info != "" : Text {
+                    text: "目標目錄：" + root.target-info;
+                    font-family: BaTokens.font-mono;
+                    font-size: 11.5px;
+                    color: BaTokens.muted;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: "系統將自動啟用雙階段防環路保護並寫入撤銷日誌，事後可隨時於「撤銷」視窗精準還原。";
+                    font-family: BaTokens.font-ui;
+                    font-size: 11.5px;
+                    color: BaTokens.muted;
+                    wrap: word-wrap;
+                }
+
+                BaCheckbox {
+                    label: "下次直接執行，不再顯示此確認視窗";
+                    checked: root.skip-future-confirm;
+                    toggled(v) => { root.skip-future-confirm = v; }
+                }
+            }
+
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 56px;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    BaFlatButton {
+                        text: "取消";
+                        variant: 0;
+                        height: 32px;
+                        min-width: 72px;
+                        clicked => { root.cancel(); }
+                    }
+                    BaSkewButton {
+                        text: "確認開始";
+                        show-play: true;
+                        variant: 0;
+                        width: 124px;
+                        height: 32px;
+                        clicked => { root.confirm(root.skip-future-confirm); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Categorized Tag Browser using Rust-filtered items + ScrollView (100% smooth wheel & scrollbar!).
+export component TagBrowserDialog inherits Rectangle {
+    in property <[TagCatalogItem]> tags;
+    in-out property <int> active-cat: 0;
+
+    callback close();
+    callback category-changed(int);
+    callback pick-tag(string);
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: min(640px, parent.width - 48px);
+        height: min(490px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 50px;
+                background: BaTokens.dialog-header-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    alignment: space-between;
+                    Rectangle { width: 30px; background: transparent; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "標籤瀏覽器 (Tag Browser)";
+                            font-family: BaTokens.font-ui;
+                            font-size: 14.5px;
+                            font-weight: 800;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            width: 44px;
+                            height: 3px;
+                            x: (parent.width - self.width) / 2;
+                            background: BaTokens.yellow-line;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: ta-x.has-hover ? BaTokens.btn-pale : transparent;
+                            BaCloseIcon { x: 10px; y: 10px; icon-color: BaTokens.ink; }
+                            ta-x := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 16px;
+                spacing: 10px;
+
+                BaSegment4 {
+                    opt0: "檔名與序號";
+                    opt1: "日期與時間";
+                    opt2: "圖片 EXIF";
+                    opt3: "音訊標籤";
+                    selected: root.active-cat;
+                    changed(v) => {
+                        root.active-cat = v;
+                        tag-scroll.content-y = 0px;
+                        root.category-changed(v);
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: BaTokens.line;
+                    background: BaTokens.paper-bg;
+                    clip: true;
+
+                    tag-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+
+                        VerticalLayout {
+                            width: tag-scroll.visible-width;
+                            alignment: start;
+
+                            for item[idx] in root.tags : Rectangle {
+                                width: 100%;
+                                height: 50px;
+                                background: row-ta.has-hover
+                                    ? BaTokens.btn-pale
+                                    : (mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg);
+
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    width: 100%;
+                                    height: 1px;
+                                    background: #EAF0F4;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 12px;
+
+                                    Text {
+                                        width: 175px;
+                                        text: item.syntax;
+                                        font-family: BaTokens.font-mono;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        color: BaTokens.status-ready-fg;
+                                        vertical-alignment: center;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: item.title;
+                                            font-family: BaTokens.font-ui;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: BaTokens.ink;
+                                        }
+                                        Text {
+                                            text: "範例：" + item.example;
+                                            font-family: BaTokens.font-mono;
+                                            font-size: 10.5px;
+                                            color: BaTokens.muted;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 48px;
+                                            height: 24px;
+                                            border-radius: 3px;
+                                            border-width: 1px;
+                                            border-color: BaTokens.input-border;
+                                            background: row-ta.has-hover ? BaTokens.cyan : BaTokens.paper-bg;
+                                            Text {
+                                                text: "插入";
+                                                font-family: BaTokens.font-ui;
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                color: BaTokens.navy;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                row-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.pick-tag(item.syntax); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "註：圖片 EXIF 與音訊標籤採按需惰性讀取，僅於管線實際使用時於背景讀取並快取。";
+                    font-family: BaTokens.font-ui;
+                    font-size: 11px;
+                    color: BaTokens.muted;
+                }
+            }
+        }
+    }
+}
+
+export component UndoBatchDialog inherits Rectangle {
+    in property <[UndoBatchItem]> batches;
+    in property <int> selected-batch-idx: -1;
+    in property <[UndoOpRow]> ops;
+    in property <int> selected-op-count: 0;
+
+    callback close();
+    callback select-batch(int);
+    callback toggle-op(int);
+    callback select-all-ops();
+    callback deselect-all-ops();
+    callback execute-undo();
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: min(860px, parent.width - 48px);
+        height: min(560px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 52px;
+                background: BaTokens.dialog-header-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    alignment: space-between;
+
+                    Rectangle { width: 30px; background: transparent; }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "撤銷批處理 (Undo Batch)";
+                            font-family: BaTokens.font-ui;
+                            font-size: 15px;
+                            font-weight: 800;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            width: 48px;
+                            height: 3px;
+                            x: (parent.width - self.width) / 2;
+                            background: BaTokens.yellow-line;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: uclose-ta.has-hover ? BaTokens.btn-pale : transparent;
+                            BaCloseIcon { x: 10px; y: 10px; icon-color: BaTokens.ink; }
+                            uclose-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+
+                Rectangle {
+                    width: 240px;
+                    background: #C5EAFB;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        Text {
+                            text: "歷史批次記錄";
+                            font-family: BaTokens.font-ui;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                            color: BaTokens.navy;
+                        }
+
+                        if root.batches.length == 0 : Text {
+                            text: "目前沒有可撤銷的批處理記錄。";
+                            font-family: BaTokens.font-ui;
+                            font-size: 12px;
+                            color: BaTokens.muted;
+                            wrap: word-wrap;
+                        }
+
+                        if root.batches.length > 0 : ListView {
+                            vertical-stretch: 1;
+                            for b[idx] in root.batches : Rectangle {
+                                height: 56px;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: root.selected-batch-idx == idx ? BaTokens.navy : BaTokens.line;
+                                background: root.selected-batch-idx == idx ? BaTokens.paper-bg : #EAF6FE;
+
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 3px;
+                                    alignment: center;
+                                    Text {
+                                        text: b.time-text;
+                                        font-family: BaTokens.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: 700;
+                                        color: BaTokens.navy;
+                                    }
+                                    Text {
+                                        text: b.mode-text + " · 共 " + b.item-count + " 項";
+                                        font-family: BaTokens.font-ui;
+                                        font-size: 11px;
+                                        color: BaTokens.muted;
+                                    }
+                                }
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-batch(idx); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { width: 1px; background: BaTokens.line; }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding: 14px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+                        Text {
+                            text: "批次檔案明細（還原方向：目前名稱 → 原始名稱）";
+                            font-family: BaTokens.font-ui;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: BaTokens.ink;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            BaFlatButton { text: "全選"; height: 24px; font-size: 11px; clicked => { root.select-all-ops(); } }
+                            BaFlatButton { text: "全不選"; height: 24px; font-size: 11px; clicked => { root.deselect-all-ops(); } }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 4px;
+                        border-width: 1px;
+                        border-color: BaTokens.line;
+                        background: BaTokens.paper-bg;
+                        clip: true;
+
+                        ListView {
+                            for op[idx] in root.ops : Rectangle {
+                                height: 32px;
+                                background: op.check-code != 0
+                                    ? BaTokens.status-err-bg
+                                    : (mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg);
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        BaCheckbox {
+                                            checked: op.selected;
+                                            enabled: op.check-code == 0;
+                                            toggled(_) => { root.toggle-op(idx); }
+                                        }
+                                    }
+                                    Text {
+                                        horizontal-stretch: 2;
+                                        text: op.dst-name + "  →  " + op.src-name;
+                                        font-family: BaTokens.font-mono;
+                                        font-size: 11.5px;
+                                        color: BaTokens.ink;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        width: 110px;
+                                        text: op.check-text;
+                                        font-family: BaTokens.font-ui;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: op.check-code == 0 ? BaTokens.status-ok-fg : BaTokens.status-err-fg;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 56px;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "已勾選 " + root.selected-op-count + " 項可安全還原項目（走雙階段防環路引擎）";
+                        font-family: BaTokens.font-ui;
+                        font-size: 11.5px;
+                        color: BaTokens.muted;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    BaFlatButton {
+                        text: "關閉";
+                        variant: 0;
+                        height: 32px;
+                        min-width: 72px;
+                        clicked => { root.close(); }
+                    }
+                    BaSkewButton {
+                        text: "執行安全還原";
+                        variant: 0;
+                        width: 132px;
+                        height: 32px;
+                        enabled: root.selected-op-count > 0;
+                        clicked => { root.execute-undo(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ProgressOverlay inherits Rectangle {
+    in property <string> title: "正在執行批處理…";
+    in property <string> message: "";
+    in property <float> progress: 0.0;
+    in property <bool> done: false;
+    in property <[FailureItem]> failures;
+    callback close();
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: root.failures.length > 0 ? 540px : 430px;
+        height: root.failures.length > 0 ? 350px : 185px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.paper-bg;
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            alignment: stretch;
+
+            Text {
+                text: root.title;
+                font-family: BaTokens.font-ui;
+                font-size: 15px;
+                font-weight: 800;
+                color: BaTokens.navy;
+            }
+
+            Rectangle {
+                height: 8px;
+                background: #E2EAF0;
+                Rectangle {
+                    x: 0;
+                    height: 100%;
+                    width: parent.width * max(0.0, min(1.0, root.progress));
+                    background: BaTokens.cyan;
+                }
+            }
+
+            Text {
+                text: root.message;
+                font-family: BaTokens.font-ui;
+                font-size: 12px;
+                color: BaTokens.muted;
+                wrap: word-wrap;
+            }
+
+            if root.failures.length > 0 : Rectangle {
+                vertical-stretch: 1;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: BaTokens.status-err-border;
+                background: BaTokens.status-err-bg;
+                clip: true;
+
+                ListView {
+                    for f in root.failures : Rectangle {
+                        height: 28px;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text {
+                                width: 190px;
+                                text: f.file-name;
+                                font-family: BaTokens.font-mono;
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: BaTokens.status-err-fg;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: f.reason;
+                                font-family: BaTokens.font-ui;
+                                font-size: 11px;
+                                color: BaTokens.ink;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.done : HorizontalLayout {
+                alignment: end;
+                BaFlatButton {
+                    text: "確定";
+                    variant: 2;
+                    height: 32px;
+                    min-width: 78px;
+                    clicked => { root.close(); }
+                }
+            }
+        }
+    }
+}

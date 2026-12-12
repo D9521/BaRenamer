@@ -1,0 +1,17 @@
+# Rust / Cargo build outputs
+/target
+**/*.rs.bk
+*.pdb
+
+# Local fallback runtime artifacts
+.barenamer_config.json
+.barenamer_undo/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+.idea/
+.vscode/

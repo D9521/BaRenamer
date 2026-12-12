@@ -1,0 +1,62 @@
+[package]
+name = "barenamer"
+version = "0.1.0"
+edition = "2024"
+description = "BaRenamer — High-performance batch file renamer inspired by Advanced Renamer"
+
+[lib]
+name = "barenamer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "BaRenamer"
+path = "src/main.rs"
+
+[features]
+default = []
+# Optional OpenGL renderer for manual comparison; default stays pure software for <40MB RAM.
+femtovg = ["slint/renderer-femtovg"]
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-software",
+    "software-renderer-path",
+    "compat-1-2",
+    "unstable-winit-030",
+] }
+regex = { version = "1.13", default-features = false, features = [
+    "std",
+    "perf",
+    "unicode-case",
+    "unicode-perl",
+] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+kamadak-exif = "0.6"
+lofty = { version = "0.26", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+directories = "6.0"
+thiserror = "2.0"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dev-dependencies]
+tempfile = "3.27"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

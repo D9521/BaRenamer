@@ -1,0 +1,84 @@
+// Shared data transfer structs between Rust core/bridge and Slint views.
+
+export struct PreviewRowData {
+    enabled: bool,
+    selected: bool,
+    orig-name: string,
+    new-name: string,
+    changed: bool,
+    status-code: int,
+    status-text: string,
+    detail-text: string,
+    modified-text: string,
+    size-text: string,
+    dir-path: string,
+}
+
+export struct MethodCardData {
+    id: int,
+    kind: int,
+    title: string,
+    summary: string,
+    enabled: bool,
+    collapsed: bool,
+    apply-to: int,
+    text-a: string,
+    text-b: string,
+    num-a: string,
+    num-b: string,
+    num-c: string,
+    num-d: string,
+    flag-a: bool,
+    flag-b: bool,
+    mode-idx: int,
+}
+
+export struct UndoBatchItem {
+    batch-id: string,
+    time-text: string,
+    mode-text: string,
+    item-count: int,
+}
+
+export struct UndoOpRow {
+    selected: bool,
+    src-name: string,
+    dst-name: string,
+    dir-text: string,
+    check-code: int,
+    check-text: string,
+}
+
+export struct FailureItem {
+    file-name: string,
+    reason: string,
+}
+
+export struct TagCatalogItem {
+    category: int,  // 0=Name/Seq, 1=Date/Time, 2=EXIF, 3=Audio
+    syntax: string,
+    title: string,
+    example: string,
+}
+
+export struct SettingsData {
+    remember-window-geometry: bool,
+    restore-last-pipeline: bool,
+    confirm-before-batch: bool,
+    clear-after-batch: bool,
+    debounce-ms: int,
+    conflict-sep-idx: int,     // 0="_", 1="-", 2=" ", 3="()"
+    conflict-start: int,       // 1 or 2
+    conflict-pad: int,         // 1..=4
+    illegal-char-policy: int,  // 0=Fail, 1=Remove, 2=Replace
+    illegal-char-repl: string,
+    natural-sort: bool,
+    pair-renaming: bool,
+    drop-recursive: bool,
+    drop-include-dirs: bool,
+    ignore-system-hidden: bool,
+    undo-max-batches: int,
+    undo-retention-days: int,
+    live-disk-check: bool,
+    context-menu-registered: bool,
+}

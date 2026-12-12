@@ -1,0 +1,474 @@
+// Main application window combining BA-styled 3-zone layout, draggable panel splitter,
+// global desktop keyboard shortcuts, status bar, Settings, Tag Browser, Confirm & Undo dialogs.
+
+import { BaTokens } from "tokens.slint";
+import {
+    FailureItem,
+    MethodCardData,
+    PreviewRowData,
+    SettingsData,
+    TagCatalogItem,
+    UndoBatchItem,
+    UndoOpRow,
+} from "types.slint";
+import { TopToolbar } from "panels/toolbar.slint";
+import { MethodPipelinePanel } from "panels/method_pipeline.slint";
+import { PreviewTablePanel } from "panels/preview_table.slint";
+import { SettingsDialog } from "panels/settings_dialog.slint";
+import {
+    AddFolderDialog,
+    BatchConfirmDialog,
+    ProgressOverlay,
+    TagBrowserDialog,
+    UndoBatchDialog,
+} from "panels/dialogs.slint";
+
+export {
+    FailureItem,
+    MethodCardData,
+    PreviewRowData,
+    SettingsData,
+    TagCatalogItem,
+    UndoBatchItem,
+    UndoOpRow,
+}
+
+export component AppWindow inherits Window {
+    title: "BaRenamer — 高性能批量重命名工具";
+    icon: @image-url("../assets/icon_64.png");
+    preferred-width: 1280px;
+    preferred-height: 780px;
+    min-width: 960px;
+    min-height: 600px;
+    background: BaTokens.canvas-bg;
+    default-font-family: BaTokens.font-ui;
+
+    // --- Layout & Persisted Panel Geometry ---
+    in-out property <length> left-panel-width: 330px;
+
+    // --- Toolbar & Batch Config State ---
+    in-out property <int> batch-mode: 0;
+    in-out property <int> conflict-policy: 0;
+    in-out property <string> target-dir: "";
+    in property <int> undo-count: 0;
+    in property <bool> is-busy: false;
+
+    // --- Pipeline & Preview State ---
+    in property <[MethodCardData]> methods;
+    in property <int> regex-error-idx: -1;
+    in property <string> regex-error-msg: "";
+
+    in property <[PreviewRowData]> preview-rows;
+    in-out property <string> filter-text: "";
+    in property <int> status-filter: 0;
+    in property <int> sort-col: 0;
+    in property <bool> sort-asc: true;
+    in property <int> selected-row: -1;
+    in property <string> inspector-orig: "";
+    in property <string> inspector-new: "";
+    in property <string> inspector-dir: "";
+    in property <string> inspector-meta: "";
+
+    // --- Status Bar Metrics ---
+    in property <int> stat-total: 0;
+    in property <int> stat-visible: 0;
+    in property <int> stat-changed: 0;
+    in property <int> stat-issues: 0;
+    in property <string> stat-elapsed: "0.0 ms";
+    in property <string> status-hint: "";
+    in property <string> toast-text: "";
+
+    // --- Dialog States ---
+    in-out property <bool> show-add-folder: false;
+    in-out property <bool> show-settings: false;
+    in-out property <SettingsData> settings-draft;
+
+    in-out property <bool> show-tag-browser: false;
+    in-out property <int> tag-browser-cat: 0;
+    in property <[TagCatalogItem]> tag-catalog;
+
+    in-out property <bool> show-batch-confirm: false;
+    in property <string> confirm-mode-label: "重新命名";
+    in property <int> confirm-change-count: 0;
+    in property <string> confirm-target-info: "";
+
+    in-out property <bool> show-undo-dialog: false;
+    in property <[UndoBatchItem]> undo-batches;
+    in property <int> undo-selected-batch: -1;
+    in property <[UndoOpRow]> undo-ops;
+    in property <int> undo-selected-count: 0;
+
+    in-out property <bool> show-progress: false;
+    in property <string> progress-title: "";
+    in property <string> progress-message: "";
+    in property <float> progress-value: 0.0;
+    in property <bool> progress-done: false;
+    in property <[FailureItem]> progress-failures;
+
+    // --- Callbacks to Rust ---
+    callback splitter-committed(float);
+    callback add-files();
+    callback confirm-add-folder(bool, string, int);
+    callback clear-list();
+    callback batch-mode-changed(int);
+    callback conflict-policy-changed(int);
+    callback browse-target-dir();
+    callback target-dir-edited(string);
+    callback load-preset();
+    callback save-preset();
+    callback open-undo-dialog();
+    callback open-settings();
+    callback save-settings(SettingsData);
+    callback toggle-context-menu();
+    callback open-undo-folder();
+    callback clear-undo-history();
+    callback request-start-batch();
+    callback confirm-start-batch(bool);
+
+    callback add-method(int);
+    callback clear-methods();
+    callback toggle-all-methods();
+    callback toggle-method-enabled(int, bool);
+    callback toggle-method-collapsed(int);
+    callback move-method-up(int);
+    callback move-method-down(int);
+    callback duplicate-method(int);
+    callback remove-method(int);
+    callback edit-method-text(int, string, string);
+    callback edit-method-flag(int, string, bool);
+    callback edit-method-int(int, string, int);
+    callback append-method-tag(int, string);
+    callback open-tag-browser(int, string);
+    callback tag-browser-category-changed(int);
+    callback pick-tag-from-browser(string);
+
+    callback filter-changed(string);
+    callback status-filter-changed(int);
+    callback sort-clicked(int);
+    callback toggle-row-enabled(int);
+    callback select-row(int);
+    callback select-all-rows();
+    callback deselect-all-rows();
+    callback invert-row-selection();
+    callback remove-selected-row();
+    callback remove-unchanged-rows();
+    callback move-selected-up();
+    callback move-selected-down();
+    callback reveal-selected-in-explorer();
+
+    callback select-undo-batch(int);
+    callback toggle-undo-op(int);
+    callback select-all-undo-ops();
+    callback deselect-all-undo-ops();
+    callback execute-undo();
+
+    // Global desktop keyboard shortcut scope
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if root.show-tag-browser { root.show-tag-browser = false; return accept; }
+                if root.show-batch-confirm { root.show-batch-confirm = false; return accept; }
+                if root.show-add-folder { root.show-add-folder = false; return accept; }
+                if root.show-settings { root.show-settings = false; return accept; }
+                if root.show-undo-dialog { root.show-undo-dialog = false; return accept; }
+                if root.show-progress && root.progress-done { root.show-progress = false; return accept; }
+                return reject;
+            }
+            if event.modifiers.control {
+                if event.text == "f" || event.text == "F" {
+                    preview-panel.focus-filter();
+                    return accept;
+                }
+                if event.text == "o" && !event.modifiers.shift {
+                    root.add-files();
+                    return accept;
+                }
+                if (event.text == "O" || (event.text == "o" && event.modifiers.shift)) {
+                    root.show-add-folder = true;
+                    return accept;
+                }
+                if event.text == "z" || event.text == "Z" {
+                    root.open-undo-dialog();
+                    return accept;
+                }
+                if event.text == "," {
+                    root.open-settings();
+                    return accept;
+                }
+            }
+            if event.text == Key.Delete && root.selected-row >= 0
+                && !root.show-settings && !root.show-undo-dialog && !root.show-add-folder
+                && !root.show-tag-browser && !root.show-batch-confirm
+            {
+                root.remove-selected-row();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            // 1. Top Command Bar
+            TopToolbar {
+                batch-mode: root.batch-mode;
+                conflict-policy: root.conflict-policy;
+                target-dir <=> root.target-dir;
+                undo-count: root.undo-count;
+                can-start: root.stat-changed > 0 && root.stat-issues == 0;
+                is-busy: root.is-busy;
+
+                add-files => { root.add-files(); }
+                open-add-folder => { root.show-add-folder = true; }
+                clear-list => { root.clear-list(); }
+                batch-mode-changed(v) => { root.batch-mode = v; root.batch-mode-changed(v); }
+                conflict-policy-changed(v) => { root.conflict-policy = v; root.conflict-policy-changed(v); }
+                browse-target-dir => { root.browse-target-dir(); }
+                target-dir-edited(t) => { root.target-dir-edited(t); }
+                load-preset => { root.load-preset(); }
+                save-preset => { root.save-preset(); }
+                open-undo-dialog => { root.open-undo-dialog(); }
+                open-settings => { root.open-settings(); }
+                start-batch => { root.request-start-batch(); }
+            }
+
+            // 2. Main Split Workspace with Draggable Splitter
+            HorizontalLayout {
+                vertical-stretch: 1;
+
+                MethodPipelinePanel {
+                    panel-width: root.left-panel-width;
+                    methods: root.methods;
+                    regex-error-idx: root.regex-error-idx;
+                    regex-error-msg: root.regex-error-msg;
+
+                    add-method(k) => { root.add-method(k); }
+                    clear-methods => { root.clear-methods(); }
+                    toggle-all-methods => { root.toggle-all-methods(); }
+                    toggle-enabled(i, v) => { root.toggle-method-enabled(i, v); }
+                    toggle-collapsed(i) => { root.toggle-method-collapsed(i); }
+                    move-up(i) => { root.move-method-up(i); }
+                    move-down(i) => { root.move-method-down(i); }
+                    duplicate-card(i) => { root.duplicate-method(i); }
+                    remove-card(i) => { root.remove-method(i); }
+                    edit-text(i, k, v) => { root.edit-method-text(i, k, v); }
+                    edit-flag(i, k, v) => { root.edit-method-flag(i, k, v); }
+                    edit-int(i, k, v) => { root.edit-method-int(i, k, v); }
+                    append-tag(i, tag) => { root.append-method-tag(i, tag); }
+                    open-tag-browser(i, field) => { root.open-tag-browser(i, field); }
+                }
+
+                // Draggable Vertical Splitter (persisted to config.json)
+                Rectangle {
+                    width: 6px;
+                    background: split-ta.pressed ? BaTokens.cyan : split-ta.has-hover ? #CBE7F6 : transparent;
+
+                    Rectangle {
+                        x: 2px;
+                        y: (parent.height - 36px) / 2;
+                        width: 2px;
+                        height: 36px;
+                        border-radius: 1px;
+                        background: split-ta.has-hover || split-ta.pressed ? BaTokens.navy : BaTokens.input-border;
+                    }
+
+                    split-ta := TouchArea {
+                        mouse-cursor: col-resize;
+                        moved => {
+                            if self.pressed {
+                                root.left-panel-width = max(260px, min(580px, root.left-panel-width + (self.mouse-x - self.pressed-x)));
+                            }
+                        }
+                        pointer-event(ev) => {
+                            if ev.kind == PointerEventKind.up {
+                                root.splitter-committed(root.left-panel-width / 1px);
+                            }
+                        }
+                    }
+                }
+
+                preview-panel := PreviewTablePanel {
+                    horizontal-stretch: 1;
+                    rows: root.preview-rows;
+                    total-files: root.stat-total;
+                    visible-files: root.stat-visible;
+                    filter-text <=> root.filter-text;
+                    status-filter: root.status-filter;
+                    sort-col: root.sort-col;
+                    sort-asc: root.sort-asc;
+                    selected-row: root.selected-row;
+                    inspector-orig: root.inspector-orig;
+                    inspector-new: root.inspector-new;
+                    inspector-dir: root.inspector-dir;
+                    inspector-meta: root.inspector-meta;
+
+                    filter-changed(t) => { root.filter-changed(t); }
+                    status-filter-changed(v) => { root.status-filter-changed(v); }
+                    sort-clicked(c) => { root.sort-clicked(c); }
+                    toggle-row-enabled(i) => { root.toggle-row-enabled(i); }
+                    select-row(i) => { key-scope.focus(); root.select-row(i); }
+                    select-all => { root.select-all-rows(); }
+                    deselect-all => { root.deselect-all-rows(); }
+                    invert-selection => { root.invert-row-selection(); }
+                    remove-selected-row => { root.remove-selected-row(); }
+                    remove-unchanged-rows => { root.remove-unchanged-rows(); }
+                    move-selected-up => { root.move-selected-up(); }
+                    move-selected-down => { root.move-selected-down(); }
+                    reveal-selected-in-explorer => { root.reveal-selected-in-explorer(); }
+                }
+            }
+
+            // 3. Compact Bottom Status Bar
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 28px;
+                background: BaTokens.paper-bg;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 16px;
+                    alignment: start;
+
+                    Text {
+                        text: "總項目：" + root.stat-total;
+                        font-family: BaTokens.font-mono;
+                        font-size: BaTokens.font-small;
+                        font-weight: 700;
+                        color: BaTokens.ink;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "預計變更：" + root.stat-changed;
+                        font-family: BaTokens.font-mono;
+                        font-size: BaTokens.font-small;
+                        font-weight: 700;
+                        color: root.stat-changed > 0 ? BaTokens.status-ready-fg : BaTokens.muted;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "衝突／錯誤：" + root.stat-issues;
+                        font-family: BaTokens.font-mono;
+                        font-size: BaTokens.font-small;
+                        font-weight: 700;
+                        color: root.stat-issues > 0 ? BaTokens.status-err-fg : BaTokens.muted;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "預覽耗時：" + root.stat-elapsed;
+                        font-family: BaTokens.font-mono;
+                        font-size: BaTokens.font-small;
+                        color: BaTokens.muted-alt;
+                        vertical-alignment: center;
+                    }
+
+                    if root.status-hint != "" : Text {
+                        text: "· " + root.status-hint;
+                        font-family: BaTokens.font-ui;
+                        font-size: 11px;
+                        color: BaTokens.muted;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    if root.toast-text != "" : Rectangle {
+                        height: 22px;
+                        y: 3px;
+                        border-radius: 3px;
+                        background: BaTokens.navy;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: root.toast-text;
+                                font-family: BaTokens.font-ui;
+                                font-size: 11px;
+                                color: #FFFFFF;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Modal Overlays ---
+    if root.show-add-folder : AddFolderDialog {
+        width: 100%;
+        height: 100%;
+        cancel => { root.show-add-folder = false; }
+        confirm(rec, ext, mode) => {
+            root.show-add-folder = false;
+            root.confirm-add-folder(rec, ext, mode);
+        }
+    }
+
+    if root.show-settings : SettingsDialog {
+        width: 100%;
+        height: 100%;
+        draft <=> root.settings-draft;
+        close => { root.show-settings = false; }
+        save-settings(d) => {
+            root.show-settings = false;
+            root.save-settings(d);
+        }
+        toggle-context-menu => { root.toggle-context-menu(); }
+        open-undo-folder => { root.open-undo-folder(); }
+        clear-undo-history => { root.clear-undo-history(); }
+    }
+
+    if root.show-tag-browser : TagBrowserDialog {
+        width: 100%;
+        height: 100%;
+        tags: root.tag-catalog;
+        active-cat <=> root.tag-browser-cat;
+        close => { root.show-tag-browser = false; }
+        category-changed(c) => { root.tag-browser-category-changed(c); }
+        pick-tag(t) => {
+            root.show-tag-browser = false;
+            root.pick-tag-from-browser(t);
+        }
+    }
+
+    if root.show-batch-confirm : BatchConfirmDialog {
+        width: 100%;
+        height: 100%;
+        mode-label: root.confirm-mode-label;
+        change-count: root.confirm-change-count;
+        target-info: root.confirm-target-info;
+        cancel => { root.show-batch-confirm = false; }
+        confirm(skip) => {
+            root.show-batch-confirm = false;
+            root.confirm-start-batch(skip);
+        }
+    }
+
+    if root.show-undo-dialog : UndoBatchDialog {
+        width: 100%;
+        height: 100%;
+        batches: root.undo-batches;
+        selected-batch-idx: root.undo-selected-batch;
+        ops: root.undo-ops;
+        selected-op-count: root.undo-selected-count;
+        close => { root.show-undo-dialog = false; }
+        select-batch(i) => { root.select-undo-batch(i); }
+        toggle-op(i) => { root.toggle-undo-op(i); }
+        select-all-ops => { root.select-all-undo-ops(); }
+        deselect-all-ops => { root.deselect-all-undo-ops(); }
+        execute-undo => { root.execute-undo(); }
+    }
+
+    if root.show-progress : ProgressOverlay {
+        width: 100%;
+        height: 100%;
+        title: root.progress-title;
+        message: root.progress-message;
+        progress: root.progress-value;
+        done: root.progress-done;
+        failures: root.progress-failures;
+        close => { root.show-progress = false; }
+    }
+}
