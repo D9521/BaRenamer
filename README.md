@@ -5,6 +5,7 @@
 [![Rust](https://img.shields.io/badge/Rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
 [![UI](https://img.shields.io/badge/UI-Slint%201.19-blue.svg)](https://slint.dev/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#系統需求與建置)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 ## 專案特色
 
@@ -167,3 +168,11 @@ BaRenamer 依運行模式自動選擇資料目錄（皆無須系統管理員權�
 | **便攜模式（Portable）** | `<程式目錄>\data\config.json` | `<程式目錄>\data\undo\` |
 
 - **右鍵選單登錄機碼**（僅於使用者主動註冊時寫入）：`HKCU\Software\Classes\{*,Directory,Directory\Background}\shell\BaRenamer`
+
+---
+
+## 授權條款（License）
+
+本專案採用 **[GNU General Public License v3.0 (GPL-3.0-only)](LICENSE)** 開源授權條款，與專案所使用之 Slint UI 框架的 GPLv3 授權條款相容。
+
+> 註：本專案介面配色與視覺風格係受 *Blue Archive* 啟發之非官方致敬設計，與原作版權方無任何官方關聯。
