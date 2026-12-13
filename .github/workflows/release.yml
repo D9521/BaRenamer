@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package release artifacts
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v" + ((Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value) }
+          $distDir = "dist"
+          $portableStage = Join-Path $distDir "BaRenamer-$tag-windows-x86_64-portable"
+
+          New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+          Copy-Item "target\release\BaRenamer.exe" (Join-Path $portableStage "BaRenamer.exe")
+          Copy-Item "README.md" (Join-Path $portableStage "README.md")
+          Copy-Item "LICENSE" (Join-Path $portableStage "LICENSE")
+          Set-Content -Path (Join-Path $portableStage "portable") -Value "BaRenamer Portable Mode marker. Delete this file (and data/config.json) to return to Standard Mode." -Encoding UTF8
+
+          $zipPath = Join-Path $distDir "BaRenamer-$tag-windows-x86_64-portable.zip"
+          Compress-Archive -Path "$portableStage\*" -DestinationPath $zipPath -Force
+
+          $standaloneExe = Join-Path $distDir "BaRenamer-$tag-windows-x86_64.exe"
+          Copy-Item "target\release\BaRenamer.exe" $standaloneExe
+
+          $hashes = Get-FileHash -Algorithm SHA256 $zipPath, $standaloneExe | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)"
+          }
+          Set-Content -Path (Join-Path $distDir "SHA256SUMS.txt") -Value $hashes -Encoding UTF8
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## BaRenamer ${{ github.ref_name }}
+
+            ### 下載說明（Windows x86_64）
+            - **`BaRenamer-${{ github.ref_name }}-windows-x86_64-portable.zip`**：便攜版壓縮包（內附 `portable` 標記檔，解壓即用，設定與撤銷紀錄皆儲存在同目錄 `data/`）。
+            - **`BaRenamer-${{ github.ref_name }}-windows-x86_64.exe`**：單一執行檔（預設將設定儲存在 `%LOCALAPPDATA%\BaRenamer\`，亦可於設定中一鍵切換為便攜模式）。
+            - **`SHA256SUMS.txt`**：檔案雜湊校驗值。
+          files: |
+            dist/BaRenamer-*-windows-x86_64-portable.zip
+            dist/BaRenamer-*-windows-x86_64.exe
+            dist/SHA256SUMS.txt
