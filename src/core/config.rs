@@ -20,6 +20,7 @@ pub const PORTABLE_MARKER_ALT_FILE: &str = "portable.flag";
 pub const PORTABLE_DATA_DIR_NAME: &str = "data";
 pub const CONFIG_FILE_NAME: &str = "config.json";
 pub const UNDO_DIR_NAME: &str = "undo";
+pub const PRESETS_DIR_NAME: &str = "presets";
 
 /// Where BaRenamer stores its configuration and undo journal files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +122,10 @@ impl StorageLayout {
         self.active_data_dir().join(UNDO_DIR_NAME)
     }
 
+    pub fn presets_dir(&self) -> PathBuf {
+        self.active_data_dir().join(PRESETS_DIR_NAME)
+    }
+
     /// Human-readable label for Settings footer display.
     pub fn display_config_path(&self) -> String {
         let prefix = if self.is_portable() {
@@ -166,7 +171,11 @@ impl StorageLayout {
 
                 let src_undo = self.standard_data_dir.join(UNDO_DIR_NAME);
                 let dst_undo = data_dir.join(UNDO_DIR_NAME);
-                copy_missing_undo_journals(&src_undo, &dst_undo)?;
+                copy_missing_files_with_ext(&src_undo, &dst_undo, "jsonl")?;
+
+                let src_presets = self.standard_data_dir.join(PRESETS_DIR_NAME);
+                let dst_presets = data_dir.join(PRESETS_DIR_NAME);
+                copy_missing_files_with_ext(&src_presets, &dst_presets, "json")?;
 
                 Ok(Self {
                     mode: StorageMode::Portable,
@@ -182,7 +191,11 @@ impl StorageLayout {
                 if let Some(exe_dir) = &self.exe_dir {
                     let src_undo = exe_dir.join(PORTABLE_DATA_DIR_NAME).join(UNDO_DIR_NAME);
                     let dst_undo = self.standard_data_dir.join(UNDO_DIR_NAME);
-                    copy_missing_undo_journals(&src_undo, &dst_undo)?;
+                    copy_missing_files_with_ext(&src_undo, &dst_undo, "jsonl")?;
+
+                    let src_presets = exe_dir.join(PORTABLE_DATA_DIR_NAME).join(PRESETS_DIR_NAME);
+                    let dst_presets = self.standard_data_dir.join(PRESETS_DIR_NAME);
+                    copy_missing_files_with_ext(&src_presets, &dst_presets, "json")?;
 
                     for removable in [
                         exe_dir.join(PORTABLE_MARKER_FILE),
@@ -221,7 +234,7 @@ fn remove_file_if_exists(path: &Path) -> Result<(), CoreError> {
     }
 }
 
-fn copy_missing_undo_journals(src_dir: &Path, dst_dir: &Path) -> Result<(), CoreError> {
+fn copy_missing_files_with_ext(src_dir: &Path, dst_dir: &Path, ext: &str) -> Result<(), CoreError> {
     if !src_dir.is_dir() {
         return Ok(());
     }
@@ -230,7 +243,7 @@ fn copy_missing_undo_journals(src_dir: &Path, dst_dir: &Path) -> Result<(), Core
     for entry in entries.flatten() {
         let src_path = entry.path();
         if !src_path.is_file()
-            || src_path.extension().and_then(|e| e.to_str()) != Some("jsonl")
+            || src_path.extension().and_then(|e| e.to_str()) != Some(ext)
         {
             continue;
         }
@@ -313,6 +326,9 @@ pub struct AppConfig {
     pub drop_recursive: bool,
     pub drop_include_dirs: bool,
     pub ignore_system_hidden: bool,
+    pub last_folder_recursive: bool,
+    pub last_folder_extensions: String,
+    pub last_folder_import_mode: i32,
 
     // --- Undo & Performance ---
     pub undo_max_batches: usize,
@@ -345,6 +361,9 @@ impl Default for AppConfig {
             drop_recursive: true,
             drop_include_dirs: false,
             ignore_system_hidden: true,
+            last_folder_recursive: true,
+            last_folder_extensions: String::new(),
+            last_folder_import_mode: 0,
             undo_max_batches: 50,
             undo_retention_days: 30,
             live_disk_check: true,

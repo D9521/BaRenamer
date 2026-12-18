@@ -6,12 +6,36 @@ export struct PreviewRowData {
     orig-name: string,
     new-name: string,
     changed: bool,
+    manual-override: bool,
     status-code: int,
     status-text: string,
     detail-text: string,
     modified-text: string,
     size-text: string,
     dir-path: string,
+}
+
+export struct ExtChipItem {
+    ext: string,
+    count: int,
+}
+
+export struct SavedPresetItem {
+    name: string,
+    count: int,
+    summary: string,
+}
+
+export struct RegexRecipeItem {
+    title: string,
+    pattern: string,
+    replace-with: string,
+    example: string,
+}
+
+export struct RegexCaptureRow {
+    token: string,
+    value: string,
 }
 
 export struct MethodCardData {
@@ -31,6 +55,7 @@ export struct MethodCardData {
     flag-a: bool,
     flag-b: bool,
     mode-idx: int,
+    match-mode: int, // 0=Plain, 1=Wildcard (* ?), 2=Regex
 }
 
 export struct UndoBatchItem {

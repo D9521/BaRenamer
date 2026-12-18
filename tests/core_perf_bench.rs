@@ -45,6 +45,7 @@ fn run_benchmark(count: usize) -> (f64, f64, usize) {
                 find: "Vacation_Photo".into(),
                 replace_with: "TaiwanTrip".into(),
                 is_regex: false,
+                is_wildcard: false,
                 case_sensitive: true,
                 occurrence: ReplaceOccurrence::All,
                 apply_to: ApplyTo::Name,

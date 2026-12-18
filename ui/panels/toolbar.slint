@@ -18,8 +18,7 @@ export component TopToolbar inherits Rectangle {
     callback conflict-policy-changed(int);
     callback browse-target-dir();
     callback target-dir-edited(string);
-    callback load-preset();
-    callback save-preset();
+    callback open-preset-manager();
     callback open-undo-dialog();
     callback open-settings();
     callback start-batch();
@@ -90,20 +89,12 @@ export component TopToolbar inherits Rectangle {
                 Rectangle { width: 1px; horizontal-stretch: 0; background: BaTokens.line; }
 
                 BaFlatButton {
-                    text: "載入預設";
+                    text: "預設方案";
                     variant: 0;
                     height: 30px;
                     font-size: 12px;
                     enabled: !root.is-busy;
-                    clicked => { root.load-preset(); }
-                }
-                BaFlatButton {
-                    text: "儲存預設";
-                    variant: 0;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.save-preset(); }
+                    clicked => { root.open-preset-manager(); }
                 }
 
                 Rectangle { width: 1px; horizontal-stretch: 0; background: BaTokens.line; }

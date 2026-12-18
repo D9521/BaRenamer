@@ -15,7 +15,11 @@ use barenamer::core::model::{
     ApplyTo, BatchMode, ConflictPolicy, DirPool, FileEntry, PreviewResult, SortDirection,
 };
 use barenamer::core::pipeline::{CompiledPipeline, MethodNode, RenameMethod, ReplaceOccurrence};
-use barenamer::core::preset::{PresetFile, load_preset, save_preset};
+use barenamer::core::preset::{
+    PresetFile, SavedPresetInfo, delete_saved_preset, list_saved_presets, load_preset,
+    save_named_preset, save_preset,
+};
+use barenamer::core::regex_tools::inspect_regex_match;
 use barenamer::core::scanner::ScanOptions;
 use barenamer::core::shell_ext::{
     is_context_menu_registered, refresh_context_menu_if_registered, register_context_menu,
@@ -28,11 +32,13 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use ui_bridge::clipboard;
 use ui_bridge::drag_drop::{apply_saved_window_geometry, attach_window_hooks};
 use ui_bridge::file_dialog;
 use ui_bridge::method_mapper::{
-    append_tag_to_field, apply_flag_edit, apply_int_edit, apply_text_edit,
-    build_tag_catalog_for_category, default_method_node, to_card_data,
+    append_tag_to_field, apply_flag_edit, apply_int_edit, apply_regex_recipe_to_node,
+    apply_text_edit, build_quick_starter, build_regex_recipes, build_tag_catalog_for_category,
+    default_method_node, to_card_data,
 };
 use ui_bridge::single_instance::{InstanceRole, acquire_or_forward, start_ipc_listener};
 use ui_bridge::table_model::{
@@ -62,7 +68,10 @@ struct AppState {
     loaded_undo_batch: Option<UndoBatch>,
     undo_selected_flags: Vec<bool>,
     undo_checks: Vec<UndoItemCheck>,
+    last_recorded_batch_id: Option<String>,
+    saved_presets_cache: Vec<SavedPresetInfo>,
     tag_browser_target: Option<(usize, String)>,
+    regex_helper_target: Option<usize>,
     pending_import_paths: Vec<PathBuf>,
     import_coalesce_timer: Timer,
     toast_timer: Timer,
@@ -99,8 +108,79 @@ impl AppState {
             check_disk: self.config.live_disk_check,
             pair_renaming: self.config.pair_renaming,
             collision_options: self.collision_options(),
+            manual_overrides: store.manual_overrides.clone(),
         };
         self.worker.schedule_preview(job);
+    }
+
+    fn sync_ext_chips_to_ui(&self, window: &AppWindow) {
+        let chips: Vec<ExtChipItem> = self
+            .store
+            .borrow()
+            .top_extensions(7)
+            .into_iter()
+            .map(|(ext, count)| ExtChipItem {
+                ext: SharedString::from(ext),
+                count: count as i32,
+            })
+            .collect();
+        window.set_ext_chips(ModelRc::new(VecModel::from(chips)));
+    }
+
+    fn refresh_saved_presets_ui(&mut self, window: &AppWindow) {
+        let dir = self.storage.presets_dir();
+        let list = list_saved_presets(&dir);
+        let ui_items: Vec<SavedPresetItem> = list
+            .iter()
+            .map(|p| SavedPresetItem {
+                name: SharedString::from(p.name.as_str()),
+                count: p.method_count as i32,
+                summary: SharedString::from(p.summary.as_str()),
+            })
+            .collect();
+        self.saved_presets_cache = list;
+        window.set_saved_presets(ModelRc::new(VecModel::from(ui_items)));
+    }
+
+    fn update_regex_tester_ui(&self, window: &AppWindow, pattern: &str, repl: &str, sample: &str) {
+        let (case_sensitive, occurrence) = self
+            .regex_helper_target
+            .and_then(|idx| self.methods.get(idx))
+            .map(|m| match &m.method {
+                RenameMethod::Replace {
+                    case_sensitive,
+                    occurrence,
+                    ..
+                } => (*case_sensitive, *occurrence),
+                RenameMethod::RemovePattern { case_sensitive, .. } => {
+                    (*case_sensitive, ReplaceOccurrence::All)
+                }
+                _ => (false, ReplaceOccurrence::All),
+            })
+            .unwrap_or((false, ReplaceOccurrence::All));
+
+        match inspect_regex_match(pattern, repl, case_sensitive, occurrence, sample) {
+            Ok(info) => {
+                window.set_regex_test_error(SharedString::default());
+                window.set_regex_test_match_count(info.match_count as i32);
+                window.set_regex_test_result(SharedString::from(info.result_preview));
+                let rows: Vec<RegexCaptureRow> = info
+                    .captures
+                    .into_iter()
+                    .map(|c| RegexCaptureRow {
+                        token: SharedString::from(c.token),
+                        value: SharedString::from(c.value),
+                    })
+                    .collect();
+                window.set_regex_test_captures(ModelRc::new(VecModel::from(rows)));
+            }
+            Err(err_msg) => {
+                window.set_regex_test_error(SharedString::from(err_msg));
+                window.set_regex_test_match_count(0);
+                window.set_regex_test_result(SharedString::from(sample));
+                window.set_regex_test_captures(ModelRc::new(VecModel::<RegexCaptureRow>::default()));
+            }
+        }
     }
 
     fn existing_dedup_keys(&self) -> HashSet<(String, String)> {
@@ -369,6 +449,7 @@ impl AppState {
                 window.set_is_busy(true);
                 window.set_show_progress(true);
                 window.set_progress_done(false);
+                window.set_progress_can_quick_undo(false);
                 window.set_progress_failures(ModelRc::new(VecModel::<FailureItem>::default()));
                 window.set_progress_title(SharedString::from("正在執行安全批處理…"));
                 window.set_progress_message(SharedString::from(format!(
@@ -517,6 +598,7 @@ fn main() {
     app.set_preview_rows(ModelRc::from(table_model.clone()));
     app.set_methods(ModelRc::from(methods_model.clone()));
     app.set_tag_catalog(ModelRc::new(VecModel::from(build_tag_catalog_for_category(0))));
+    app.set_regex_recipes(ModelRc::new(VecModel::from(build_regex_recipes())));
 
     let weak_for_worker = weak_app.clone();
     let worker = Rc::new(BackgroundWorker::spawn(move |event| {
@@ -560,7 +642,10 @@ fn main() {
         loaded_undo_batch: None,
         undo_selected_flags: Vec::new(),
         undo_checks: Vec::new(),
+        last_recorded_batch_id: None,
+        saved_presets_cache: Vec::new(),
         tag_browser_target: None,
+        regex_helper_target: None,
         pending_import_paths: Vec::new(),
         import_coalesce_timer: Timer::default(),
         toast_timer: Timer::default(),
@@ -665,10 +750,33 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         });
     }
 
-    // Add Folder with recursive / extension / type options
+    // Open Add Folder dialog restoring last user options
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_open_add_folder(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let s = st.borrow();
+            w.set_folder_opt_recursive(s.config.last_folder_recursive);
+            w.set_folder_opt_extensions(SharedString::from(
+                s.config.last_folder_extensions.as_str(),
+            ));
+            w.set_folder_opt_mode(s.config.last_folder_import_mode);
+            w.set_show_add_folder(true);
+        });
+    }
+
+    // Add Folder with recursive / extension / type options (persisted for next time!)
     {
         let st = Rc::clone(state);
         app.on_confirm_add_folder(move |recursive, ext_raw, import_mode| {
+            {
+                let mut s = st.borrow_mut();
+                s.config.last_folder_recursive = recursive;
+                s.config.last_folder_extensions = ext_raw.to_string();
+                s.config.last_folder_import_mode = import_mode;
+                s.persist_config();
+            }
             if let Some(folder) = file_dialog::pick_folder("選擇要加入的資料夾") {
                 let (include_files, include_dirs) = match import_mode {
                     1 => (false, true),
@@ -699,6 +807,7 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             s.worker.send(WorkerCommand::ClearCache);
             s.next_file_id = 1;
             if let Some(w) = weak.upgrade() {
+                s.sync_ext_chips_to_ui(&w);
                 apply_stats_to_window(&w, 0, 0, 0, 0, 0.0, !s.methods.is_empty());
                 sync_inspector_to_window(&w, &s.store.borrow());
                 s.show_toast(&w, "已清空列表並釋放記憶體");
@@ -763,7 +872,87 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         });
     }
 
-    // Presets Save / Load
+    // Built-in Preset Manager + JSON Import/Export
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_open_preset_manager(move || {
+            let Some(w) = weak.upgrade() else { return };
+            st.borrow_mut().refresh_saved_presets_ui(&w);
+            w.set_show_preset_manager(true);
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_save_named_preset(move |name| {
+            let Some(w) = weak.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            let dir = s.storage.presets_dir();
+            let methods = s.methods.clone();
+            match save_named_preset(&dir, name.as_str(), methods) {
+                Ok(_) => {
+                    s.refresh_saved_presets_ui(&w);
+                    s.show_toast(&w, format!("已儲存常用預設：{}", name.trim()));
+                }
+                Err(e) => {
+                    s.show_toast(&w, format!("儲存預設失敗：{e}"));
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_apply_saved_preset(move |idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            let Some(info) = s.saved_presets_cache.get(idx as usize).cloned() else {
+                return;
+            };
+            match load_preset(&info.path) {
+                Ok(preset) => {
+                    s.methods = preset.methods;
+                    s.next_method_id = s
+                        .methods
+                        .iter()
+                        .map(|m| m.id)
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1);
+                    s.sync_methods_to_ui();
+                    s.trigger_preview();
+                    s.show_toast(&w, format!("已套用預設：{}", preset.name));
+                }
+                Err(e) => {
+                    s.show_toast(&w, format!("載入預設失敗：{e}"));
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_delete_saved_preset(move |idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            let Some(info) = s.saved_presets_cache.get(idx as usize).cloned() else {
+                return;
+            };
+            let dir = s.storage.presets_dir();
+            match delete_saved_preset(&dir, &info.path) {
+                Ok(()) => {
+                    s.refresh_saved_presets_ui(&w);
+                    s.show_toast(&w, format!("已刪除預設：{}", info.name));
+                }
+                Err(e) => {
+                    s.show_toast(&w, format!("刪除失敗：{e}"));
+                }
+            }
+        });
+    }
+
+    // Presets Save / Load (.json file export / import)
     {
         let st = Rc::clone(state);
         let weak = app.as_weak();
@@ -975,6 +1164,37 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
     {
         let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_apply_quick_starter(move |starter_id| {
+            let mut s = st.borrow_mut();
+            let mut next_id = s.next_method_id;
+            let (label, nodes) = build_quick_starter(starter_id, &mut next_id);
+            s.next_method_id = next_id;
+            s.methods = nodes;
+            s.sync_methods_to_ui();
+            s.trigger_preview();
+            if let Some(w) = weak.upgrade() {
+                s.show_toast(&w, format!("已套用快速範本：{label}"));
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_toggle_collapse_all(move || {
+            let mut s = st.borrow_mut();
+            let any_expanded = s.methods.iter().any(|m| !m.collapsed);
+            for m in &mut s.methods {
+                m.collapsed = any_expanded;
+            }
+            s.sync_methods_to_ui();
+            if let Some(w) = weak.upgrade() {
+                w.set_all_methods_collapsed(any_expanded);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
         app.on_toggle_all_methods(move || {
             let mut s = st.borrow_mut();
             let any_enabled = s.methods.iter().any(|m| m.enabled);
@@ -998,11 +1218,16 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
     {
         let st = Rc::clone(state);
+        let weak = app.as_weak();
         app.on_toggle_method_collapsed(move |idx| {
             let mut s = st.borrow_mut();
             if let Some(m) = s.methods.get_mut(idx as usize) {
                 m.collapsed = !m.collapsed;
                 s.sync_methods_to_ui();
+                if let Some(w) = weak.upgrade() {
+                    let all_collapsed = !s.methods.is_empty() && s.methods.iter().all(|c| c.collapsed);
+                    w.set_all_methods_collapsed(all_collapsed);
+                }
             }
         });
     }
@@ -1092,12 +1317,85 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
     {
         let st = Rc::clone(state);
-        app.on_append_method_tag(move |idx, tag| {
+        app.on_append_method_tag(move |idx, field, tag| {
             let mut s = st.borrow_mut();
             if let Some(m) = s.methods.get_mut(idx as usize) {
-                append_tag_to_field(m, "text_a", tag.as_str());
+                append_tag_to_field(m, field.as_str(), tag.as_str());
                 s.sync_methods_to_ui();
                 s.trigger_preview();
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        app.on_clear_method_field(move |idx, field| {
+            let mut s = st.borrow_mut();
+            if let Some(m) = s.methods.get_mut(idx as usize) {
+                apply_text_edit(m, field.as_str(), "");
+                s.sync_methods_to_ui();
+                s.trigger_preview();
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_open_regex_helper(move |idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let mut s = st.borrow_mut();
+            s.regex_helper_target = Some(idx as usize);
+            let (pat, repl) = s
+                .methods
+                .get(idx as usize)
+                .map(|m| match &m.method {
+                    RenameMethod::Replace {
+                        find, replace_with, ..
+                    } => (find.clone(), replace_with.clone()),
+                    RenameMethod::RemovePattern { pattern, .. } => (pattern.clone(), String::new()),
+                    _ => (String::new(), String::new()),
+                })
+                .unwrap_or_default();
+            let sample = {
+                let store = s.store.borrow();
+                store
+                    .selected_visual_row()
+                    .and_then(|v| store.visible_indices.get(v))
+                    .and_then(|&ei| store.entries.get(ei as usize))
+                    .or_else(|| store.entries.first())
+                    .map(|e| e.stem().to_string())
+                    .unwrap_or_else(|| "[Sub] IMG_2025-08-14_001".to_string())
+            };
+            w.set_regex_test_pattern(SharedString::from(pat.as_str()));
+            w.set_regex_test_replace(SharedString::from(repl.as_str()));
+            w.set_regex_test_sample(SharedString::from(sample.as_str()));
+            w.set_regex_helper_tab(if pat.is_empty() { 0 } else { 1 });
+            s.update_regex_tester_ui(&w, &pat, &repl, &sample);
+            w.set_show_regex_helper(true);
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_regex_test_changed(move |pat, repl, sample| {
+            let Some(w) = weak.upgrade() else { return };
+            st.borrow()
+                .update_regex_tester_ui(&w, pat.as_str(), repl.as_str(), sample.as_str());
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_apply_regex_recipe(move |pat, repl| {
+            let mut s = st.borrow_mut();
+            if let Some(idx) = s.regex_helper_target.take()
+                && let Some(m) = s.methods.get_mut(idx)
+            {
+                apply_regex_recipe_to_node(m, pat.as_str(), repl.as_str());
+                s.sync_methods_to_ui();
+                s.trigger_preview();
+                if let Some(w) = weak.upgrade() {
+                    s.show_toast(&w, "已套用正則表達式規則");
+                }
             }
         });
     }
@@ -1183,7 +1481,7 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         app.on_sort_clicked(move |col_id| {
             let col = sort_column_from_id(col_id);
             let s = st.borrow();
-            let asc = {
+            let (asc, reordered_entries) = {
                 let mut store = s.store.borrow_mut();
                 if store.sort_col == col {
                     store.sort_dir = match store.sort_dir {
@@ -1194,14 +1492,57 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                     store.sort_col = col;
                     store.sort_dir = SortDirection::Asc;
                 }
+                let reordered = store.apply_sort_to_entries();
                 store.rebuild_view_indices();
-                store.sort_dir == SortDirection::Asc
+                (store.sort_dir == SortDirection::Asc, reordered)
             };
             s.table_model.notify_reset();
             if let Some(w) = weak.upgrade() {
                 w.set_sort_col(col_id);
                 w.set_sort_asc(asc);
                 sync_inspector_to_window(&w, &s.store.borrow());
+            }
+            if reordered_entries {
+                s.trigger_preview();
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_move_selection_delta(move |delta| {
+            let s = st.borrow();
+            let moved = s.store.borrow_mut().move_selection_delta(delta as isize);
+            if let Some((old_v, new_v)) = moved {
+                if let Some(ov) = old_v {
+                    s.table_model.notify_row_changed(ov);
+                }
+                s.table_model.notify_row_changed(new_v);
+                if let Some(w) = weak.upgrade() {
+                    sync_inspector_to_window(&w, &s.store.borrow());
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        app.on_toggle_selected_row_enabled(move || {
+            let s = st.borrow();
+            let toggled_vis = {
+                let mut store = s.store.borrow_mut();
+                if let Some(vis) = store.selected_visual_row()
+                    && let Some(&entry_idx) = store.visible_indices.get(vis)
+                    && let Some(entry) = store.entries.get_mut(entry_idx as usize)
+                {
+                    entry.set_enabled(!entry.is_enabled());
+                    Some(vis)
+                } else {
+                    None
+                }
+            };
+            if let Some(vis) = toggled_vis {
+                s.table_model.notify_row_changed(vis);
+                s.trigger_preview();
             }
         });
     }
@@ -1300,6 +1641,7 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             if removed {
                 s.table_model.notify_reset();
                 if let Some(w) = weak.upgrade() {
+                    s.sync_ext_chips_to_ui(&w);
                     sync_inspector_to_window(&w, &s.store.borrow());
                 }
                 s.trigger_preview();
@@ -1315,6 +1657,7 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             if removed > 0 {
                 s.table_model.notify_reset();
                 if let Some(w) = weak.upgrade() {
+                    s.sync_ext_chips_to_ui(&w);
                     sync_inspector_to_window(&w, &s.store.borrow());
                     s.show_toast(&w, format!("已移除 {removed} 個無變更項目"));
                 }
@@ -1359,6 +1702,197 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             if let Some(p) = path {
                 open_in_explorer(&p, true);
             }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_refresh_disk(move || {
+            let s = st.borrow();
+            let (updated, removed) = s.store.borrow_mut().refresh_from_disk();
+            s.table_model.notify_reset();
+            if let Some(w) = weak.upgrade() {
+                s.sync_ext_chips_to_ui(&w);
+                sync_inspector_to_window(&w, &s.store.borrow());
+                let msg = if removed > 0 {
+                    format!("已刷新 {updated} 個項目，並移除 {removed} 個磁碟上已不存在的項目")
+                } else {
+                    format!("已刷新 {updated} 個項目的磁碟狀態")
+                };
+                s.show_toast(&w, msg);
+            }
+            s.trigger_preview();
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_paste_from_clipboard(move || {
+            let paths = clipboard::read_paths();
+            if paths.is_empty() {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow()
+                        .show_toast(&w, "剪貼簿中沒有可匯入的檔案或路徑");
+                }
+                return;
+            }
+            let s = st.borrow();
+            let opts = s.default_drop_scan_options();
+            s.scan_paths_incremental_async(paths, opts);
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_open_manual_rename(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let s = st.borrow();
+            if let Some((_, new_name, _, _)) = s.store.borrow().selected_inspector_details() {
+                w.set_manual_rename_draft(SharedString::from(new_name));
+                w.set_show_manual_rename(true);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_commit_manual_rename(move |new_name| {
+            let s = st.borrow();
+            if s.store
+                .borrow_mut()
+                .set_selected_manual_override(Some(new_name.to_string()))
+            {
+                s.trigger_preview();
+                if let Some(w) = weak.upgrade() {
+                    s.show_toast(&w, "已套用此列手動微調檔名");
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_clear_manual_override(move || {
+            let s = st.borrow();
+            if s.store.borrow_mut().set_selected_manual_override(None) {
+                s.trigger_preview();
+                if let Some(w) = weak.upgrade() {
+                    s.show_toast(&w, "已恢復此列使用規則計算");
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_copy_selected_orig(move || {
+            let s = st.borrow();
+            if let Some((orig, _, _, _)) = s.store.borrow().selected_inspector_details()
+                && let Some(w) = weak.upgrade()
+            {
+                match clipboard::copy_text(&orig) {
+                    Ok(()) => s.show_toast(&w, format!("已複製原檔名：{orig}")),
+                    Err(e) => s.show_toast(&w, e),
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_copy_selected_new(move || {
+            let s = st.borrow();
+            if let Some((_, new_name, _, _)) = s.store.borrow().selected_inspector_details()
+                && let Some(w) = weak.upgrade()
+            {
+                match clipboard::copy_text(&new_name) {
+                    Ok(()) => s.show_toast(&w, format!("已複製新檔名：{new_name}")),
+                    Err(e) => s.show_toast(&w, e),
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_keep_only_selected_ext(move || {
+            let s = st.borrow();
+            let ext_opt = s.store.borrow().selected_extension();
+            if let Some(ext) = ext_opt {
+                let removed = s.store.borrow_mut().keep_only_extension(&ext);
+                s.table_model.notify_reset();
+                if let Some(w) = weak.upgrade() {
+                    s.sync_ext_chips_to_ui(&w);
+                    sync_inspector_to_window(&w, &s.store.borrow());
+                    s.show_toast(&w, format!("已僅保留 .{ext}（移除其他 {removed} 項）"));
+                }
+                s.trigger_preview();
+            } else if let Some(w) = weak.upgrade() {
+                s.show_toast(&w, "此項目沒有副檔名");
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_exclude_selected_ext(move || {
+            let s = st.borrow();
+            let ext_opt = s.store.borrow().selected_extension();
+            if let Some(ext) = ext_opt {
+                let removed = s.store.borrow_mut().exclude_extension(&ext);
+                s.table_model.notify_reset();
+                if let Some(w) = weak.upgrade() {
+                    s.sync_ext_chips_to_ui(&w);
+                    sync_inspector_to_window(&w, &s.store.borrow());
+                    s.show_toast(&w, format!("已排除所有 .{ext}（共 {removed} 項）"));
+                }
+                s.trigger_preview();
+            } else if let Some(w) = weak.upgrade() {
+                s.show_toast(&w, "此項目沒有副檔名");
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_quick_undo_last_batch(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let s = st.borrow();
+            let Some(batch_id) = s.last_recorded_batch_id.clone() else {
+                s.show_toast(&w, "找不到可快速撤銷的批次");
+                return;
+            };
+            let Ok(batch) = s.undo_store.load_batch(&batch_id) else {
+                s.show_toast(&w, "載入撤銷日誌失敗");
+                return;
+            };
+            let all_indices: Vec<usize> = (0..batch.operations.len()).collect();
+            let ready_indices: Vec<usize> = s
+                .undo_store
+                .check_undo(&batch, &all_indices)
+                .into_iter()
+                .filter_map(|(i, c)| (c == UndoItemCheck::Ready).then_some(i))
+                .collect();
+            if ready_indices.is_empty() {
+                s.show_toast(&w, "沒有可安全還原的項目（請至「撤銷」視窗檢視詳情）");
+                return;
+            }
+            w.set_is_busy(true);
+            w.set_show_progress(true);
+            w.set_progress_done(false);
+            w.set_progress_can_quick_undo(false);
+            w.set_progress_failures(ModelRc::new(VecModel::<FailureItem>::default()));
+            w.set_progress_title(SharedString::from("正在快速撤銷上次批處理…"));
+            w.set_progress_message(SharedString::from(format!(
+                "正在還原 {} 個項目…",
+                ready_indices.len()
+            )));
+            w.set_progress_value(0.0);
+            s.worker.send(WorkerCommand::ExecuteUndo {
+                batch,
+                selected_indices: ready_indices,
+                undo_store: s.undo_store.clone(),
+            });
         });
     }
 
@@ -1579,6 +2113,7 @@ fn handle_worker_event(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, eve
                 }
                 s.next_file_id = next_id;
                 s.table_model.notify_reset();
+                s.sync_ext_chips_to_ui(window);
                 s.trigger_preview();
             }
             if added_count > 0 {
@@ -1598,10 +2133,16 @@ fn handle_worker_event(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, eve
                 "已完成 {done} / {total} 步驟…"
             )));
         }
-        WorkerEvent::BatchFinished { mode, report } => {
+        WorkerEvent::BatchFinished {
+            mode,
+            report,
+            recorded_batch,
+        } => {
             window.set_is_busy(false);
             window.set_progress_value(1.0);
             window.set_progress_done(true);
+            let can_quick_undo = recorded_batch.is_some();
+            window.set_progress_can_quick_undo(can_quick_undo);
             let two_phase_note = if report.used_two_phase {
                 "（已啟用雙階段防環路中繼保護）"
             } else {
@@ -1629,11 +2170,17 @@ fn handle_worker_event(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, eve
                 .collect();
             window.set_progress_failures(ModelRc::new(VecModel::from(failures)));
 
+            {
+                let mut s = state_rc.borrow_mut();
+                s.last_recorded_batch_id = recorded_batch.map(|h| h.batch_id);
+            }
+
             let s = state_rc.borrow();
             if s.config.clear_after_batch && report.failed.is_empty() {
                 s.store.borrow_mut().clear_and_shrink();
                 s.table_model.notify_reset();
                 s.worker.send(WorkerCommand::ClearCache);
+                s.sync_ext_chips_to_ui(window);
                 apply_stats_to_window(window, 0, 0, 0, 0, 0.0, !s.methods.is_empty());
                 sync_inspector_to_window(window, &s.store.borrow());
             } else if mode != BatchMode::Copy && !report.succeeded.is_empty() {
@@ -1644,7 +2191,7 @@ fn handle_worker_event(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, eve
                 }
                 {
                     let mut store = s.store.borrow_mut();
-                    let new_dirs_and_names: Vec<(usize, PathBuf, String)> = store
+                    let new_dirs_and_names: Vec<(usize, u32, PathBuf, String)> = store
                         .entries
                         .iter()
                         .enumerate()
@@ -1653,17 +2200,19 @@ fn handle_worker_event(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, eve
                             let dst = renamed_map.get(&full)?;
                             let parent = dst.parent()?.to_path_buf();
                             let name = dst.file_name()?.to_string_lossy().into_owned();
-                            Some((i, parent, name))
+                            Some((i, e.id, parent, name))
                         })
                         .collect();
-                    for (i, parent, name) in new_dirs_and_names {
+                    for (i, id, parent, name) in new_dirs_and_names {
                         let dir_id = store.dirs.intern(&parent);
                         store.entries[i].dir_id = dir_id;
                         store.entries[i].set_name(name);
+                        store.manual_overrides.remove(&id);
                     }
                     store.rebuild_view_indices();
                 }
                 s.table_model.notify_reset();
+                s.sync_ext_chips_to_ui(window);
             }
             s.refresh_undo_badge(window);
             s.trigger_preview();
@@ -1672,6 +2221,7 @@ fn handle_worker_event(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, eve
             window.set_is_busy(false);
             window.set_progress_value(1.0);
             window.set_progress_done(true);
+            window.set_progress_can_quick_undo(false);
             window.set_progress_title(SharedString::from("批處理還原完成"));
             window.set_progress_message(SharedString::from(format!(
                 "成功還原 {} 項，失敗／跳過 {} 項。",
@@ -1693,7 +2243,46 @@ fn handle_worker_event(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, eve
                 .collect();
             window.set_progress_failures(ModelRc::new(VecModel::from(failures)));
 
+            {
+                let mut s = state_rc.borrow_mut();
+                s.last_recorded_batch_id = None;
+            }
             let s = state_rc.borrow();
+            if !report.succeeded.is_empty() {
+                // Sync reverted items back in the active table if still listed!
+                let mut reverted_map =
+                    std::collections::HashMap::with_capacity(report.succeeded.len());
+                for op in &report.succeeded {
+                    // During undo, `op.src` is the current path that was restored back to `op.dst`.
+                    reverted_map.insert(op.src.clone(), op.dst.clone());
+                }
+                {
+                    let mut store = s.store.borrow_mut();
+                    let updates: Vec<(usize, PathBuf, String)> = store
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, e)| {
+                            let full = e.full_path(&store.dirs);
+                            let restored = reverted_map.get(&full)?;
+                            if !restored.exists() {
+                                return None;
+                            }
+                            let parent = restored.parent()?.to_path_buf();
+                            let name = restored.file_name()?.to_string_lossy().into_owned();
+                            Some((i, parent, name))
+                        })
+                        .collect();
+                    for (i, parent, name) in updates {
+                        let dir_id = store.dirs.intern(&parent);
+                        store.entries[i].dir_id = dir_id;
+                        store.entries[i].set_name(name);
+                    }
+                    store.rebuild_view_indices();
+                }
+                s.table_model.notify_reset();
+                s.sync_ext_chips_to_ui(window);
+            }
             s.refresh_undo_badge(window);
             s.trigger_preview();
         }
@@ -1823,6 +2412,7 @@ fn load_simulated_batch(
                 find: "Vacation_Photo".into(),
                 replace_with: "TaiwanTrip".into(),
                 is_regex: false,
+                is_wildcard: false,
                 case_sensitive: true,
                 occurrence: ReplaceOccurrence::All,
                 apply_to: ApplyTo::Name,

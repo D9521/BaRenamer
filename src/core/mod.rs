@@ -8,6 +8,7 @@ pub mod metadata;
 pub mod model;
 pub mod pipeline;
 pub mod preset;
+pub mod regex_tools;
 pub mod scanner;
 pub mod shell_ext;
 pub mod tags;

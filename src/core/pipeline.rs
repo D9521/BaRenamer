@@ -6,6 +6,9 @@ use crate::core::metadata::MetadataCache;
 use crate::core::model::{
     ApplyTo, DirPool, ErrorCode, FileEntry, PreviewResult, RowStatus, split_stem_ext,
 };
+use crate::core::regex_tools::{
+    apply_regex_replace, format_regex_error_zh, wildcard_to_regex_pattern,
+};
 use crate::core::tags::{TagContext, TagRequirements, TagTemplate, unix_secs_to_local};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -86,6 +89,8 @@ pub enum RenameMethod {
         #[serde(default)]
         is_regex: bool,
         #[serde(default)]
+        is_wildcard: bool,
+        #[serde(default)]
         case_sensitive: bool,
         #[serde(default)]
         occurrence: ReplaceOccurrence,
@@ -105,6 +110,8 @@ pub enum RenameMethod {
         pattern: String,
         #[serde(default)]
         is_regex: bool,
+        #[serde(default)]
+        is_wildcard: bool,
         #[serde(default)]
         case_sensitive: bool,
         #[serde(default)]
@@ -163,6 +170,12 @@ pub enum RenameMethod {
         #[serde(default)]
         apply_to: ApplyTo,
     },
+    /// Assigns custom names line-by-line (blank lines keep original name).
+    NameList {
+        lines: Vec<String>,
+        #[serde(default)]
+        apply_to: ApplyTo,
+    },
 }
 
 impl RenameMethod {
@@ -192,7 +205,11 @@ impl RenameMethod {
                 backwards,
                 ..
             } => {
-                if *backwards {
+                if *position == 0 && !*backwards {
+                    format!("開頭加入 \"{text}\"")
+                } else if *position == 0 && *backwards {
+                    format!("結尾加入 \"{text}\"")
+                } else if *backwards {
                     format!("尾端-{position} 插入 \"{text}\"")
                 } else {
                     format!("位置 {position} 插入 \"{text}\"")
@@ -219,7 +236,7 @@ impl RenameMethod {
             }
             Self::Renumber { mode, zero_pad, .. } => match mode {
                 RenumberMode::Sequential { start, step, .. } => {
-                    format!("序列 {start} (+{step}, 補零 {zero_pad})")
+                    format!("序列 {start} ({step:+}, 補零 {zero_pad})")
                 }
                 RenumberMode::Relative { offset } => format!("偏移 {offset:+} (補零 {zero_pad})"),
             },
@@ -227,6 +244,10 @@ impl RenameMethod {
                 start, count, dest, ..
             } => format!("第 {start} 取 {count} 字 → 位置 {dest}"),
             Self::ListReplace { pairs, .. } => format!("共 {} 組對照規則", pairs.len()),
+            Self::NameList { lines, .. } => {
+                let non_empty = lines.iter().filter(|l| !l.trim().is_empty()).count();
+                format!("自訂清單：共 {non_empty} 列有效名稱")
+            }
         }
     }
 }
@@ -310,8 +331,12 @@ enum CompiledMethod {
         apply_to: ApplyTo,
     },
     ListReplace {
-        pairs: Vec<(CompiledReplaceMatcher, String)>,
+        pairs: Vec<(CompiledReplaceMatcher, String, Option<TagTemplate>)>,
         is_regex: bool,
+        apply_to: ApplyTo,
+    },
+    NameList {
+        lines: Vec<String>,
         apply_to: ApplyTo,
     },
 }
@@ -345,11 +370,13 @@ impl CompiledPipeline {
                     find,
                     replace_with,
                     is_regex,
+                    is_wildcard,
                     case_sensitive,
                     occurrence,
                     apply_to,
                 } => {
-                    let matcher = build_matcher(find, *is_regex, *case_sensitive, idx)?;
+                    let matcher =
+                        build_matcher(find, *is_regex, *is_wildcard, *case_sensitive, idx)?;
                     let replace_template = if replace_with.contains('<') {
                         let tpl = TagTemplate::parse(replace_with);
                         if tpl.has_tags() {
@@ -384,10 +411,12 @@ impl CompiledPipeline {
                 RenameMethod::RemovePattern {
                     pattern,
                     is_regex,
+                    is_wildcard,
                     case_sensitive,
                     apply_to,
                 } => {
-                    let matcher = build_matcher(pattern, *is_regex, *case_sensitive, idx)?;
+                    let matcher =
+                        build_matcher(pattern, *is_regex, *is_wildcard, *case_sensitive, idx)?;
                     CompiledMethod::RemovePattern {
                         matcher,
                         apply_to: *apply_to,
@@ -456,9 +485,20 @@ impl CompiledPipeline {
                     let mut compiled_pairs = Vec::with_capacity(pairs.len());
                     for pair in pairs {
                         if let Some(m) =
-                            build_matcher(&pair.find, *is_regex, *case_sensitive, idx)?
+                            build_matcher(&pair.find, *is_regex, false, *case_sensitive, idx)?
                         {
-                            compiled_pairs.push((m, pair.replace_with.clone()));
+                            let repl_tpl = if pair.replace_with.contains('<') {
+                                let tpl = TagTemplate::parse(&pair.replace_with);
+                                if tpl.has_tags() {
+                                    requirements.merge(tpl.requirements());
+                                    Some(tpl)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            compiled_pairs.push((m, pair.replace_with.clone(), repl_tpl));
                         }
                     }
                     CompiledMethod::ListReplace {
@@ -467,6 +507,10 @@ impl CompiledPipeline {
                         apply_to: *apply_to,
                     }
                 }
+                RenameMethod::NameList { lines, apply_to } => CompiledMethod::NameList {
+                    lines: lines.clone(),
+                    apply_to: *apply_to,
+                },
             };
             methods.push(compiled);
         }
@@ -513,8 +557,25 @@ impl CompiledPipeline {
         cancel_gen: Option<(&AtomicU64, u64)>,
         pair_renaming: bool,
     ) -> Option<Vec<PreviewResult>> {
+        self.evaluate_batch_full(entries, dirs, meta_cache, cancel_gen, pair_renaming, None)
+    }
+
+    /// Evaluates the compiled pipeline with optional pair renaming and per-entry manual overrides.
+    ///
+    /// Entries present in `manual_overrides` (keyed by `entry.id`) replace the pipeline output
+    /// while still participating in downstream collision detection & filename validation.
+    pub fn evaluate_batch_full(
+        &self,
+        entries: &[FileEntry],
+        dirs: &DirPool,
+        meta_cache: &mut MetadataCache,
+        cancel_gen: Option<(&AtomicU64, u64)>,
+        pair_renaming: bool,
+        manual_overrides: Option<&HashMap<u32, String>>,
+    ) -> Option<Vec<PreviewResult>> {
         let mut results = Vec::with_capacity(entries.len());
-        if self.methods.is_empty() {
+        let has_overrides = manual_overrides.is_some_and(|m| !m.is_empty());
+        if self.methods.is_empty() && !has_overrides {
             results.resize_with(entries.len(), PreviewResult::default);
             return Some(results);
         }
@@ -569,6 +630,19 @@ impl CompiledPipeline {
                 global_seq += 1;
                 (gs, ds)
             };
+
+            if let Some(custom_name) = manual_overrides.and_then(|m| m.get(&entry.id)) {
+                if custom_name.as_str() == &*entry.name {
+                    results.push(PreviewResult::default());
+                } else {
+                    results.push(PreviewResult {
+                        new_name: Some(custom_name.as_str().into()),
+                        status: RowStatus::Ready,
+                        error: ErrorCode::None,
+                    });
+                }
+                continue;
+            }
 
             // On-demand lazy metadata loading — strictly skipped unless active tags require it.
             if self.requirements.needs_exif || self.requirements.needs_audio {
@@ -641,19 +715,22 @@ impl CompiledPipeline {
 fn build_matcher(
     pattern: &str,
     is_regex: bool,
+    is_wildcard: bool,
     case_sensitive: bool,
     method_index: usize,
 ) -> Result<Option<CompiledReplaceMatcher>, CoreError> {
     if pattern.is_empty() {
         return Ok(None);
     }
-    if !is_regex && case_sensitive {
+    if !is_regex && !is_wildcard && case_sensitive {
         return Ok(Some(CompiledReplaceMatcher::LiteralSensitive(
             pattern.to_string(),
         )));
     }
     let expr = if is_regex {
         pattern.to_string()
+    } else if is_wildcard {
+        wildcard_to_regex_pattern(pattern)
     } else {
         regex::escape(pattern)
     };
@@ -662,7 +739,7 @@ fn build_matcher(
         .build()
         .map_err(|e| CoreError::InvalidRegex {
             method_index,
-            message: e.to_string(),
+            message: format_regex_error_zh(&e),
         })?;
     Ok(Some(CompiledReplaceMatcher::Regex(re)))
 }
@@ -670,9 +747,10 @@ fn build_matcher(
 fn compose_full_name(stem: &str, ext: &str, is_dir: bool, out: &mut String) {
     out.clear();
     out.push_str(stem);
-    if !is_dir && !ext.is_empty() {
+    let clean_ext = ext.trim_start_matches('.');
+    if !is_dir && !clean_ext.is_empty() {
         out.push('.');
-        out.push_str(ext);
+        out.push_str(clean_ext);
     }
 }
 
@@ -903,16 +981,56 @@ fn apply_compiled_method(
             if pairs.is_empty() {
                 return;
             }
+            let mut rendered_repls: Vec<Option<String>> = Vec::with_capacity(pairs.len());
+            for (_, _, tpl_opt) in pairs {
+                if let Some(tpl) = tpl_opt {
+                    let mut buf = String::new();
+                    let ctx = env.tag_ctx(stem, ext);
+                    tpl.render_into(&ctx, &mut buf);
+                    rendered_repls.push(Some(buf));
+                } else {
+                    rendered_repls.push(None);
+                }
+            }
             apply_to_scope(*apply_to, is_dir, stem, ext, full_buf, scratch, |src, out| {
                 let mut cur = String::from(src);
                 let mut next = String::with_capacity(src.len());
-                for (matcher, repl) in pairs {
+                for ((matcher, repl, _), rendered_opt) in pairs.iter().zip(rendered_repls.iter()) {
+                    let eff = rendered_opt.as_deref().unwrap_or(repl.as_str());
                     next.clear();
-                    apply_replace(&cur, matcher, repl, *is_regex, ReplaceOccurrence::All, &mut next);
+                    apply_replace(&cur, matcher, eff, *is_regex, ReplaceOccurrence::All, &mut next);
                     std::mem::swap(&mut cur, &mut next);
                 }
                 out.push_str(&cur);
             });
+        }
+        CompiledMethod::NameList { lines, apply_to } => {
+            let Some(raw_line) = lines.get(env.global_seq_index) else {
+                return;
+            };
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            match apply_to {
+                ApplyTo::Name => {
+                    stem.clear();
+                    stem.push_str(trimmed);
+                }
+                ApplyTo::Extension => {
+                    if !is_dir {
+                        ext.clear();
+                        ext.push_str(trimmed.trim_start_matches('.'));
+                    }
+                }
+                ApplyTo::NameAndExtension => {
+                    let (new_stem, new_ext) = split_stem_ext(trimmed, is_dir);
+                    stem.clear();
+                    stem.push_str(new_stem);
+                    ext.clear();
+                    ext.push_str(new_ext);
+                }
+            }
         }
     }
 }
@@ -955,37 +1073,49 @@ fn apply_replace(
                 }
             }
         },
-        CompiledReplaceMatcher::Regex(re) => match occurrence {
-            ReplaceOccurrence::All => {
-                if is_regex {
-                    out.push_str(&re.replace_all(src, replace_with));
-                } else {
-                    out.push_str(&re.replace_all(src, regex::NoExpand(replace_with)));
-                }
-            }
-            ReplaceOccurrence::First => {
-                if is_regex {
-                    out.push_str(&re.replace(src, replace_with));
-                } else {
-                    out.push_str(&re.replace(src, regex::NoExpand(replace_with)));
-                }
-            }
-            ReplaceOccurrence::Last => {
-                if let Some(last_m) = re.find_iter(src).last() {
-                    out.push_str(&src[..last_m.start()]);
-                    if is_regex {
-                        if let Some(caps) = re.captures(&src[last_m.start()..last_m.end()]) {
-                            caps.expand(replace_with, out);
+        CompiledReplaceMatcher::Regex(re) => {
+            if is_regex {
+                apply_regex_replace(src, re, replace_with, occurrence, out);
+            } else {
+                // Non-regex (Plain case-insensitive or Wildcard): no $1 expansion, and skip
+                // trailing zero-length match after a non-empty match so `*` -> `zip` yields `zip`!
+                match occurrence {
+                    ReplaceOccurrence::All => {
+                        let mut last_end = 0usize;
+                        let mut prev_was_non_empty = false;
+                        for m in re.find_iter(src) {
+                            if m.start() == m.end() && prev_was_non_empty && m.start() == last_end {
+                                prev_was_non_empty = false;
+                                continue;
+                            }
+                            out.push_str(&src[last_end..m.start()]);
+                            out.push_str(replace_with);
+                            prev_was_non_empty = m.end() > m.start();
+                            last_end = m.end();
                         }
-                    } else {
-                        out.push_str(replace_with);
+                        out.push_str(&src[last_end..]);
                     }
-                    out.push_str(&src[last_m.end()..]);
-                } else {
-                    out.push_str(src);
+                    ReplaceOccurrence::First => {
+                        if let Some(m) = re.find(src) {
+                            out.push_str(&src[..m.start()]);
+                            out.push_str(replace_with);
+                            out.push_str(&src[m.end()..]);
+                        } else {
+                            out.push_str(src);
+                        }
+                    }
+                    ReplaceOccurrence::Last => {
+                        if let Some(last_m) = re.find_iter(src).last() {
+                            out.push_str(&src[..last_m.start()]);
+                            out.push_str(replace_with);
+                            out.push_str(&src[last_m.end()..]);
+                        } else {
+                            out.push_str(src);
+                        }
+                    }
                 }
             }
-        },
+        }
     }
 }
 

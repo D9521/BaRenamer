@@ -1,7 +1,7 @@
 //! Bidirectional mapping between `core::pipeline::MethodNode` and Slint `MethodCardData`,
 //! plus categorized Tag Browser catalog builder.
 
-use crate::{MethodCardData, TagCatalogItem};
+use crate::{MethodCardData, RegexRecipeItem, TagCatalogItem};
 use barenamer::core::model::ApplyTo;
 use barenamer::core::pipeline::{
     CaseMode, MethodNode, RenameMethod, RenumberMode, ReplaceOccurrence, ReplacePair, TrimMode,
@@ -19,6 +19,7 @@ pub fn default_method_node(id: u32, kind: i32) -> MethodNode {
             find: String::new(),
             replace_with: String::new(),
             is_regex: false,
+            is_wildcard: false,
             case_sensitive: false,
             occurrence: ReplaceOccurrence::All,
             apply_to: ApplyTo::Name,
@@ -32,6 +33,7 @@ pub fn default_method_node(id: u32, kind: i32) -> MethodNode {
         3 => RenameMethod::RemovePattern {
             pattern: String::new(),
             is_regex: false,
+            is_wildcard: false,
             case_sensitive: false,
             apply_to: ApplyTo::Name,
         },
@@ -68,10 +70,14 @@ pub fn default_method_node(id: u32, kind: i32) -> MethodNode {
             backwards_dest: true,
             apply_to: ApplyTo::Name,
         },
-        _ => RenameMethod::ListReplace {
+        9 => RenameMethod::ListReplace {
             pairs: Vec::new(),
             case_sensitive: false,
             is_regex: false,
+            apply_to: ApplyTo::Name,
+        },
+        _ => RenameMethod::NameList {
+            lines: Vec::new(),
             apply_to: ApplyTo::Name,
         },
     };
@@ -97,6 +103,7 @@ pub fn to_card_data(node: &MethodNode) -> MethodCardData {
         flag_a: false,
         flag_b: false,
         mode_idx: 0,
+        match_mode: 0,
     };
 
     match &node.method {
@@ -110,6 +117,7 @@ pub fn to_card_data(node: &MethodNode) -> MethodCardData {
             find,
             replace_with,
             is_regex,
+            is_wildcard,
             case_sensitive,
             occurrence,
             apply_to,
@@ -121,6 +129,13 @@ pub fn to_card_data(node: &MethodNode) -> MethodCardData {
             card.text_b = SharedString::from(replace_with.as_str());
             card.flag_a = *is_regex;
             card.flag_b = *case_sensitive;
+            card.match_mode = if *is_regex {
+                2
+            } else if *is_wildcard {
+                1
+            } else {
+                0
+            };
             card.mode_idx = match occurrence {
                 ReplaceOccurrence::All => 0,
                 ReplaceOccurrence::First => 1,
@@ -143,6 +158,7 @@ pub fn to_card_data(node: &MethodNode) -> MethodCardData {
         RenameMethod::RemovePattern {
             pattern,
             is_regex,
+            is_wildcard,
             case_sensitive,
             apply_to,
         } => {
@@ -152,6 +168,13 @@ pub fn to_card_data(node: &MethodNode) -> MethodCardData {
             card.text_a = SharedString::from(pattern.as_str());
             card.flag_a = *is_regex;
             card.flag_b = *case_sensitive;
+            card.match_mode = if *is_regex {
+                2
+            } else if *is_wildcard {
+                1
+            } else {
+                0
+            };
         }
         RenameMethod::Add {
             text,
@@ -165,6 +188,13 @@ pub fn to_card_data(node: &MethodNode) -> MethodCardData {
             card.text_a = SharedString::from(text.as_str());
             card.num_a = SharedString::from(position.to_string());
             card.flag_a = *backwards;
+            card.mode_idx = if *position == 0 && !*backwards {
+                0
+            } else if *position == 0 && *backwards {
+                1
+            } else {
+                2
+            };
         }
         RenameMethod::NewCase { mode, apply_to } => {
             card.kind = 5;
@@ -251,6 +281,12 @@ pub fn to_card_data(node: &MethodNode) -> MethodCardData {
             card.flag_a = *is_regex;
             card.flag_b = *case_sensitive;
         }
+        RenameMethod::NameList { lines, apply_to } => {
+            card.kind = 10;
+            card.title = SharedString::from("自訂清單");
+            card.apply_to = apply_to_int(*apply_to);
+            card.text_a = SharedString::from(lines.join("\n"));
+        }
     }
 
     card
@@ -279,7 +315,12 @@ pub fn apply_text_edit(node: &mut MethodNode, field: &str, value: &str) {
         }
         RenameMethod::Add { text, position, .. } => match field {
             "text_a" => *text = value.to_string(),
-            "num_a" => *position = value.trim().parse().unwrap_or(0),
+            "num_a" => {
+                // Keep >= 1 when editing custom position so temporarily clearing the input
+                // does not snap `mode_idx` back to Prefix/Suffix when toggling checkboxes!
+                let parsed = value.trim().parse::<usize>().unwrap_or(1);
+                *position = parsed.max(1);
+            }
             _ => {}
         },
         RenameMethod::Trim { chars, .. } if field == "text_a" => {
@@ -318,6 +359,12 @@ pub fn apply_text_edit(node: &mut MethodNode, field: &str, value: &str) {
         },
         RenameMethod::ListReplace { pairs, .. } if field == "text_a" => {
             *pairs = parse_replace_pairs(value);
+        }
+        RenameMethod::NameList { lines, .. } if field == "text_a" => {
+            *lines = value
+                .lines()
+                .map(|l| l.trim_end_matches('\r').to_string())
+                .collect();
         }
         _ => {}
     }
@@ -385,13 +432,53 @@ pub fn apply_int_edit(node: &mut MethodNode, field: &str, value: i32) {
             | RenameMethod::Trim { apply_to, .. }
             | RenameMethod::Renumber { apply_to, .. }
             | RenameMethod::Move { apply_to, .. }
-            | RenameMethod::ListReplace { apply_to, .. } => *apply_to = scope,
+            | RenameMethod::ListReplace { apply_to, .. }
+            | RenameMethod::NameList { apply_to, .. } => *apply_to = scope,
+        }
+        return;
+    }
+
+    if field == "match_mode" {
+        match &mut node.method {
+            RenameMethod::Replace {
+                is_regex,
+                is_wildcard,
+                ..
+            }
+            | RenameMethod::RemovePattern {
+                is_regex,
+                is_wildcard,
+                ..
+            } => {
+                *is_wildcard = value == 1;
+                *is_regex = value == 2;
+            }
+            _ => {}
         }
         return;
     }
 
     if field == "mode_idx" {
         match &mut node.method {
+            RenameMethod::Add {
+                position,
+                backwards,
+                ..
+            } => match value {
+                0 => {
+                    *position = 0;
+                    *backwards = false;
+                }
+                1 => {
+                    *position = 0;
+                    *backwards = true;
+                }
+                _ => {
+                    if *position == 0 {
+                        *position = 1;
+                    }
+                }
+            },
             RenameMethod::Replace { occurrence, .. } => {
                 *occurrence = match value {
                     1 => ReplaceOccurrence::First,
@@ -431,16 +518,222 @@ pub fn apply_int_edit(node: &mut MethodNode, field: &str, value: i32) {
     }
 }
 
-/// Appends a tag token to a specific field (`text_a` or `text_b`) on `node`.
+/// Appends a tag or regex token to a specific field (`text_a` or `text_b`) on `node`.
 pub fn append_tag_to_field(node: &mut MethodNode, field: &str, tag: &str) {
     match &mut node.method {
         RenameMethod::NewName { pattern, .. } => pattern.push_str(tag),
         RenameMethod::Add { text, .. } => text.push_str(tag),
-        RenameMethod::Replace { replace_with, .. } if field == "text_b" => {
-            replace_with.push_str(tag);
+        RenameMethod::RemovePattern { pattern, .. } => pattern.push_str(tag),
+        RenameMethod::Replace {
+            find, replace_with, ..
+        } => {
+            if field == "text_b" {
+                replace_with.push_str(tag);
+            } else {
+                find.push_str(tag);
+            }
         }
         _ => {}
     }
+}
+
+/// Applies a regex recipe `(pattern, replace_with)` to a `Replace` or `RemovePattern` method card.
+/// If a recipe specifies a non-empty `replace_with` on a `RemovePattern` card, upgrades the card
+/// cleanly into `Replace` so the result matches the recipe's promised output!
+pub fn apply_regex_recipe_to_node(node: &mut MethodNode, pattern: &str, replace_with: &str) {
+    match &mut node.method {
+        RenameMethod::Replace {
+            find,
+            replace_with: repl,
+            is_regex,
+            is_wildcard,
+            ..
+        } => {
+            *find = pattern.to_string();
+            *repl = replace_with.to_string();
+            *is_regex = true;
+            *is_wildcard = false;
+        }
+        RenameMethod::RemovePattern {
+            pattern: pat,
+            is_regex,
+            is_wildcard,
+            case_sensitive,
+            apply_to,
+        } => {
+            if replace_with.is_empty() {
+                *pat = pattern.to_string();
+                *is_regex = true;
+                *is_wildcard = false;
+            } else {
+                let cs = *case_sensitive;
+                let scope = *apply_to;
+                node.method = RenameMethod::Replace {
+                    find: pattern.to_string(),
+                    replace_with: replace_with.to_string(),
+                    is_regex: true,
+                    is_wildcard: false,
+                    case_sensitive: cs,
+                    occurrence: ReplaceOccurrence::All,
+                    apply_to: scope,
+                };
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Builds a 1-click quick starter pipeline for common everyday renaming tasks.
+pub fn build_quick_starter(starter_id: i32, next_id: &mut u32) -> (&'static str, Vec<MethodNode>) {
+    let mut alloc = || {
+        let id = *next_id;
+        *next_id += 1;
+        id
+    };
+    match starter_id {
+        0 => (
+            "加前綴 / 後綴",
+            vec![MethodNode::new(
+                alloc(),
+                RenameMethod::Add {
+                    text: "新前綴_".to_string(),
+                    position: 0,
+                    backwards: false,
+                    apply_to: ApplyTo::Name,
+                },
+            )],
+        ),
+        1 => (
+            "批次替換文字",
+            vec![MethodNode::new(
+                alloc(),
+                RenameMethod::Replace {
+                    find: " ".to_string(),
+                    replace_with: "_".to_string(),
+                    is_regex: false,
+                    is_wildcard: false,
+                    case_sensitive: false,
+                    occurrence: ReplaceOccurrence::All,
+                    apply_to: ApplyTo::Name,
+                },
+            )],
+        ),
+        2 => (
+            "流水號重新命名",
+            vec![MethodNode::new(
+                alloc(),
+                RenameMethod::NewName {
+                    pattern: "<DirName:1>_<Inc Nr:1:1:3>".to_string(),
+                    apply_to: ApplyTo::Name,
+                },
+            )],
+        ),
+        3 => (
+            "照片按拍攝日期命名",
+            vec![MethodNode::new(
+                alloc(),
+                RenameMethod::NewName {
+                    pattern: "<Img Year>-<Img Month>-<Img Day>_<Inc Nr:1:1:3>".to_string(),
+                    apply_to: ApplyTo::Name,
+                },
+            )],
+        ),
+        4 => (
+            "移除括號雜訊（正則）",
+            vec![
+                MethodNode::new(
+                    alloc(),
+                    RenameMethod::RemovePattern {
+                        pattern: r"[\[\(][^\]\)]*[\]\)]".to_string(),
+                        is_regex: true,
+                        is_wildcard: false,
+                        case_sensitive: false,
+                        apply_to: ApplyTo::Name,
+                    },
+                ),
+                MethodNode::new(
+                    alloc(),
+                    RenameMethod::Trim {
+                        mode: TrimMode::Both,
+                        chars: " _-".to_string(),
+                        apply_to: ApplyTo::Name,
+                    },
+                ),
+            ],
+        ),
+        _ => (
+            "副檔名統一小寫",
+            vec![MethodNode::new(
+                alloc(),
+                RenameMethod::NewCase {
+                    mode: CaseMode::Lower,
+                    apply_to: ApplyTo::Extension,
+                },
+            )],
+        ),
+    }
+}
+
+/// Built-in practical regex recipes for batch file renaming.
+pub fn build_regex_recipes() -> Vec<RegexRecipeItem> {
+    let raw: &[(&str, &str, &str, &str)] = &[
+        (
+            "移除方括號 [...] 內容",
+            r"\[[^\]]*\]",
+            "",
+            "[字幕組] 動畫_01 →  動畫_01",
+        ),
+        (
+            "移除圓括號 (...) 內容",
+            r"\([^)]*\)",
+            "",
+            "photo (copy) → photo ",
+        ),
+        (
+            "前後對調：A - B → B - A",
+            r"^(.+?)\s*-\s*(.+)$",
+            "$2 - $1",
+            "歌手 - 歌名 → 歌名 - 歌手",
+        ),
+        (
+            "日期重排：MM-DD-YYYY → YYYY-MM-DD",
+            r"(\d{2})-(\d{2})-(\d{4})",
+            "$3-$1-$2",
+            "08-14-2025 → 2025-08-14",
+        ),
+        (
+            "移除開頭流水號（01_ / 001. / 1-）",
+            r"^\d+[\s._-]+",
+            "",
+            "001_Report → Report",
+        ),
+        (
+            "壓縮連續空白與底線為單一底線",
+            r"[\s_]+",
+            "_",
+            "my   file__name → my_file_name",
+        ),
+        (
+            "擷取檔名中的數字並轉大寫前綴",
+            r"^([a-zA-Z]+)[_\-\s]*(\d+).*$",
+            "${1:upper}_$2",
+            "img-0042_edit → IMG_0042",
+        ),
+        (
+            "移除特殊符號（僅保留中英數、空白、_-）",
+            r"[^\p{L}\p{N}\s_-]+",
+            "",
+            "測試@#檔名! → 測試檔名",
+        ),
+    ];
+    raw.iter()
+        .map(|&(title, pattern, replace_with, example)| RegexRecipeItem {
+            title: SharedString::from(title),
+            pattern: SharedString::from(pattern),
+            replace_with: SharedString::from(replace_with),
+            example: SharedString::from(example),
+        })
+        .collect()
 }
 
 /// Builds the Tag Browser items filtered strictly to `category` (`0..=3`) so `ScrollView`

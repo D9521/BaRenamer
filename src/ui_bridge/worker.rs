@@ -11,8 +11,8 @@ use barenamer::core::model::{
 };
 use barenamer::core::pipeline::{CompiledPipeline, MethodNode};
 use barenamer::core::scanner::{ScanOptions, ScannedItem, scan_paths_incremental};
-use barenamer::core::undo::{UndoBatch, UndoStore};
-use std::collections::HashSet;
+use barenamer::core::undo::{UndoBatch, UndoBatchHeader, UndoStore};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,6 +32,7 @@ pub struct PreviewJob {
     pub check_disk: bool,
     pub pair_renaming: bool,
     pub collision_options: CollisionOptions,
+    pub manual_overrides: HashMap<u32, String>,
 }
 
 /// Commands dispatched from UI thread to the background worker.
@@ -73,6 +74,7 @@ pub enum WorkerEvent {
     BatchFinished {
         mode: BatchMode,
         report: ExecutionReport,
+        recorded_batch: Option<UndoBatchHeader>,
     },
     UndoFinished {
         report: ExecutionReport,
@@ -155,8 +157,15 @@ impl BackgroundWorker {
                                     emit_prog(WorkerEvent::BatchProgress { done, total });
                                 }
                             });
-                            let _ = undo_store.record_batch(mode, &report.succeeded);
-                            emit(WorkerEvent::BatchFinished { mode, report });
+                            let recorded_batch = undo_store
+                                .record_batch(mode, &report.succeeded)
+                                .ok()
+                                .flatten();
+                            emit(WorkerEvent::BatchFinished {
+                                mode,
+                                report,
+                                recorded_batch,
+                            });
                         }
                         WorkerCommand::ExecuteUndo {
                             batch,
@@ -236,12 +245,18 @@ fn run_preview_job(
         Err(_) => return,
     };
 
-    let Some(mut previews) = compiled.evaluate_batch_with_options(
+    let overrides_ref = if job.manual_overrides.is_empty() {
+        None
+    } else {
+        Some(&job.manual_overrides)
+    };
+    let Some(mut previews) = compiled.evaluate_batch_full(
         &job.entries,
         &job.dirs,
         meta_cache,
         Some((gen_atom, job.generation)),
         job.pair_renaming,
+        overrides_ref,
     ) else {
         return;
     };

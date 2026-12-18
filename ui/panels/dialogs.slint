@@ -712,8 +712,10 @@ export component ProgressOverlay inherits Rectangle {
     in property <string> message: "";
     in property <float> progress: 0.0;
     in property <bool> done: false;
+    in property <bool> can-quick-undo: false;
     in property <[FailureItem]> failures;
     callback close();
+    callback quick-undo();
 
     background: BaTokens.scrim;
     TouchArea {}
@@ -800,7 +802,14 @@ export component ProgressOverlay inherits Rectangle {
             }
 
             if root.done : HorizontalLayout {
+                spacing: 8px;
                 alignment: end;
+                if root.can-quick-undo : BaFlatButton {
+                    text: "立即撤銷本次";
+                    variant: 0;
+                    height: 32px;
+                    clicked => { root.quick-undo(); }
+                }
                 BaFlatButton {
                     text: "確定";
                     variant: 2;

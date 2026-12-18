@@ -3,9 +3,13 @@
 
 import { BaTokens } from "tokens.slint";
 import {
+    ExtChipItem,
     FailureItem,
     MethodCardData,
     PreviewRowData,
+    RegexCaptureRow,
+    RegexRecipeItem,
+    SavedPresetItem,
     SettingsData,
     TagCatalogItem,
     UndoBatchItem,
@@ -22,11 +26,20 @@ import {
     TagBrowserDialog,
     UndoBatchDialog,
 } from "panels/dialogs.slint";
+import {
+    ManualRenameDialog,
+    PresetManagerDialog,
+    RegexHelperDialog,
+} from "panels/extra_dialogs.slint";
 
 export {
+    ExtChipItem,
     FailureItem,
     MethodCardData,
     PreviewRowData,
+    RegexCaptureRow,
+    RegexRecipeItem,
+    SavedPresetItem,
     SettingsData,
     TagCatalogItem,
     UndoBatchItem,
@@ -56,10 +69,12 @@ export component AppWindow inherits Window {
 
     // --- Pipeline & Preview State ---
     in property <[MethodCardData]> methods;
+    in property <bool> all-methods-collapsed: false;
     in property <int> regex-error-idx: -1;
     in property <string> regex-error-msg: "";
 
     in property <[PreviewRowData]> preview-rows;
+    in property <[ExtChipItem]> ext-chips;
     in-out property <string> filter-text: "";
     in property <int> status-filter: 0;
     in property <int> sort-col: 0;
@@ -69,6 +84,7 @@ export component AppWindow inherits Window {
     in property <string> inspector-new: "";
     in property <string> inspector-dir: "";
     in property <string> inspector-meta: "";
+    in property <bool> inspector-manual: false;
 
     // --- Status Bar Metrics ---
     in property <int> stat-total: 0;
@@ -81,8 +97,29 @@ export component AppWindow inherits Window {
 
     // --- Dialog States ---
     in-out property <bool> show-add-folder: false;
+    in-out property <bool> folder-opt-recursive: true;
+    in-out property <string> folder-opt-extensions: "";
+    in-out property <int> folder-opt-mode: 0;
+
     in-out property <bool> show-settings: false;
     in-out property <SettingsData> settings-draft;
+
+    in-out property <bool> show-preset-manager: false;
+    in property <[SavedPresetItem]> saved-presets;
+
+    in-out property <bool> show-regex-helper: false;
+    in-out property <int> regex-helper-tab: 0;
+    in property <[RegexRecipeItem]> regex-recipes;
+    in-out property <string> regex-test-pattern: "";
+    in-out property <string> regex-test-replace: "";
+    in-out property <string> regex-test-sample: "";
+    in property <string> regex-test-result: "";
+    in property <string> regex-test-error: "";
+    in property <int> regex-test-match-count: 0;
+    in property <[RegexCaptureRow]> regex-test-captures;
+
+    in-out property <bool> show-manual-rename: false;
+    in-out property <string> manual-rename-draft: "";
 
     in-out property <bool> show-tag-browser: false;
     in-out property <int> tag-browser-cat: 0;
@@ -104,20 +141,27 @@ export component AppWindow inherits Window {
     in property <string> progress-message: "";
     in property <float> progress-value: 0.0;
     in property <bool> progress-done: false;
+    in property <bool> progress-can-quick-undo: false;
     in property <[FailureItem]> progress-failures;
 
     // --- Callbacks to Rust ---
     callback splitter-committed(float);
     callback add-files();
+    callback open-add-folder();
     callback confirm-add-folder(bool, string, int);
     callback clear-list();
     callback batch-mode-changed(int);
     callback conflict-policy-changed(int);
     callback browse-target-dir();
     callback target-dir-edited(string);
+    callback open-preset-manager();
+    callback apply-saved-preset(int);
+    callback delete-saved-preset(int);
+    callback save-named-preset(string);
     callback load-preset();
     callback save-preset();
     callback open-undo-dialog();
+    callback quick-undo-last-batch();
     callback open-settings();
     callback save-settings(SettingsData);
     callback toggle-context-menu();
@@ -129,8 +173,10 @@ export component AppWindow inherits Window {
     callback confirm-start-batch(bool);
 
     callback add-method(int);
+    callback apply-quick-starter(int);
     callback clear-methods();
     callback toggle-all-methods();
+    callback toggle-collapse-all();
     callback toggle-method-enabled(int, bool);
     callback toggle-method-collapsed(int);
     callback move-method-up(int);
@@ -140,16 +186,22 @@ export component AppWindow inherits Window {
     callback edit-method-text(int, string, string);
     callback edit-method-flag(int, string, bool);
     callback edit-method-int(int, string, int);
-    callback append-method-tag(int, string);
+    callback append-method-tag(int, string, string);
+    callback clear-method-field(int, string);
     callback open-tag-browser(int, string);
     callback tag-browser-category-changed(int);
     callback pick-tag-from-browser(string);
+    callback open-regex-helper(int);
+    callback apply-regex-recipe(string, string);
+    callback regex-test-changed(string, string, string);
 
     callback filter-changed(string);
     callback status-filter-changed(int);
     callback sort-clicked(int);
     callback toggle-row-enabled(int);
     callback select-row(int);
+    callback move-selection-delta(int);
+    callback toggle-selected-row-enabled();
     callback select-all-rows();
     callback deselect-all-rows();
     callback invert-row-selection();
@@ -158,6 +210,15 @@ export component AppWindow inherits Window {
     callback move-selected-up();
     callback move-selected-down();
     callback reveal-selected-in-explorer();
+    callback refresh-disk();
+    callback paste-from-clipboard();
+    callback open-manual-rename();
+    callback commit-manual-rename(string);
+    callback clear-manual-override();
+    callback copy-selected-orig();
+    callback copy-selected-new();
+    callback keep-only-selected-ext();
+    callback exclude-selected-ext();
 
     callback select-undo-batch(int);
     callback toggle-undo-op(int);
@@ -172,6 +233,10 @@ export component AppWindow inherits Window {
 
         key-pressed(event) => {
             if event.text == Key.Escape {
+                if preview-panel.ctx-menu-open { preview-panel.ctx-menu-open = false; return accept; }
+                if root.show-manual-rename { root.show-manual-rename = false; return accept; }
+                if root.show-regex-helper { root.show-regex-helper = false; return accept; }
+                if root.show-preset-manager { root.show-preset-manager = false; return accept; }
                 if root.show-tag-browser { root.show-tag-browser = false; return accept; }
                 if root.show-batch-confirm { root.show-batch-confirm = false; return accept; }
                 if root.show-add-folder { root.show-add-folder = false; return accept; }
@@ -190,7 +255,7 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 if (event.text == "O" || (event.text == "o" && event.modifiers.shift)) {
-                    root.show-add-folder = true;
+                    root.open-add-folder();
                     return accept;
                 }
                 if event.text == "z" || event.text == "Z" {
@@ -201,13 +266,41 @@ export component AppWindow inherits Window {
                     root.open-settings();
                     return accept;
                 }
+                if event.text == "v" || event.text == "V" {
+                    root.paste-from-clipboard();
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    if root.stat-changed > 0 && root.stat-issues == 0 && !root.is-busy {
+                        root.request-start-batch();
+                    }
+                    return accept;
+                }
             }
-            if event.text == Key.Delete && root.selected-row >= 0
-                && !root.show-settings && !root.show-undo-dialog && !root.show-add-folder
-                && !root.show-tag-browser && !root.show-batch-confirm
-            {
-                root.remove-selected-row();
+            if event.text == Key.F5 && !root.is-busy {
+                root.refresh-disk();
                 return accept;
+            }
+            if !root.show-settings && !root.show-undo-dialog && !root.show-add-folder
+                && !root.show-tag-browser && !root.show-batch-confirm
+                && !root.show-preset-manager && !root.show-regex-helper && !root.show-manual-rename
+            {
+                if event.text == Key.UpArrow {
+                    root.move-selection-delta(-1);
+                    return accept;
+                }
+                if event.text == Key.DownArrow {
+                    root.move-selection-delta(1);
+                    return accept;
+                }
+                if event.text == " " && root.selected-row >= 0 {
+                    root.toggle-selected-row-enabled();
+                    return accept;
+                }
+                if event.text == Key.Delete && root.selected-row >= 0 {
+                    root.remove-selected-row();
+                    return accept;
+                }
             }
             reject
         }
@@ -223,14 +316,13 @@ export component AppWindow inherits Window {
                 is-busy: root.is-busy;
 
                 add-files => { root.add-files(); }
-                open-add-folder => { root.show-add-folder = true; }
+                open-add-folder => { root.open-add-folder(); }
                 clear-list => { root.clear-list(); }
                 batch-mode-changed(v) => { root.batch-mode = v; root.batch-mode-changed(v); }
                 conflict-policy-changed(v) => { root.conflict-policy = v; root.conflict-policy-changed(v); }
                 browse-target-dir => { root.browse-target-dir(); }
                 target-dir-edited(t) => { root.target-dir-edited(t); }
-                load-preset => { root.load-preset(); }
-                save-preset => { root.save-preset(); }
+                open-preset-manager => { root.open-preset-manager(); }
                 open-undo-dialog => { root.open-undo-dialog(); }
                 open-settings => { root.open-settings(); }
                 start-batch => { root.request-start-batch(); }
@@ -243,12 +335,15 @@ export component AppWindow inherits Window {
                 MethodPipelinePanel {
                     panel-width: root.left-panel-width;
                     methods: root.methods;
+                    all-collapsed: root.all-methods-collapsed;
                     regex-error-idx: root.regex-error-idx;
                     regex-error-msg: root.regex-error-msg;
 
                     add-method(k) => { root.add-method(k); }
+                    apply-quick-starter(s) => { root.apply-quick-starter(s); }
                     clear-methods => { root.clear-methods(); }
                     toggle-all-methods => { root.toggle-all-methods(); }
+                    toggle-collapse-all => { root.toggle-collapse-all(); }
                     toggle-enabled(i, v) => { root.toggle-method-enabled(i, v); }
                     toggle-collapsed(i) => { root.toggle-method-collapsed(i); }
                     move-up(i) => { root.move-method-up(i); }
@@ -258,8 +353,10 @@ export component AppWindow inherits Window {
                     edit-text(i, k, v) => { root.edit-method-text(i, k, v); }
                     edit-flag(i, k, v) => { root.edit-method-flag(i, k, v); }
                     edit-int(i, k, v) => { root.edit-method-int(i, k, v); }
-                    append-tag(i, tag) => { root.append-method-tag(i, tag); }
+                    append-tag(i, field, tag) => { root.append-method-tag(i, field, tag); }
+                    clear-field(i, field) => { root.clear-method-field(i, field); }
                     open-tag-browser(i, field) => { root.open-tag-browser(i, field); }
+                    open-regex-helper(i) => { root.open-regex-helper(i); }
                 }
 
                 // Draggable Vertical Splitter (persisted to config.json)
@@ -294,6 +391,7 @@ export component AppWindow inherits Window {
                 preview-panel := PreviewTablePanel {
                     horizontal-stretch: 1;
                     rows: root.preview-rows;
+                    ext-chips: root.ext-chips;
                     total-files: root.stat-total;
                     visible-files: root.stat-visible;
                     filter-text <=> root.filter-text;
@@ -305,6 +403,7 @@ export component AppWindow inherits Window {
                     inspector-new: root.inspector-new;
                     inspector-dir: root.inspector-dir;
                     inspector-meta: root.inspector-meta;
+                    inspector-manual: root.inspector-manual;
 
                     filter-changed(t) => { root.filter-changed(t); }
                     status-filter-changed(v) => { root.status-filter-changed(v); }
@@ -319,6 +418,13 @@ export component AppWindow inherits Window {
                     move-selected-up => { root.move-selected-up(); }
                     move-selected-down => { root.move-selected-down(); }
                     reveal-selected-in-explorer => { root.reveal-selected-in-explorer(); }
+                    refresh-disk => { root.refresh-disk(); }
+                    open-manual-rename => { root.open-manual-rename(); }
+                    clear-manual-override => { root.clear-manual-override(); }
+                    copy-selected-orig => { root.copy-selected-orig(); }
+                    copy-selected-new => { root.copy-selected-new(); }
+                    keep-only-selected-ext => { root.keep-only-selected-ext(); }
+                    exclude-selected-ext => { root.exclude-selected-ext(); }
                 }
             }
 
@@ -350,13 +456,26 @@ export component AppWindow inherits Window {
                         color: root.stat-changed > 0 ? BaTokens.status-ready-fg : BaTokens.muted;
                         vertical-alignment: center;
                     }
-                    Text {
-                        text: "衝突／錯誤：" + root.stat-issues;
-                        font-family: BaTokens.font-mono;
-                        font-size: BaTokens.font-small;
-                        font-weight: 700;
-                        color: root.stat-issues > 0 ? BaTokens.status-err-fg : BaTokens.muted;
-                        vertical-alignment: center;
+                    Rectangle {
+                        border-radius: 3px;
+                        background: root.stat-issues > 0 && issue-ta.has-hover ? BaTokens.status-err-bg : transparent;
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            Text {
+                                text: "衝突／錯誤：" + root.stat-issues;
+                                font-family: BaTokens.font-mono;
+                                font-size: BaTokens.font-small;
+                                font-weight: 700;
+                                color: root.stat-issues > 0 ? BaTokens.status-err-fg : BaTokens.muted;
+                                vertical-alignment: center;
+                            }
+                        }
+                        issue-ta := TouchArea {
+                            enabled: root.stat-issues > 0;
+                            mouse-cursor: root.stat-issues > 0 ? pointer : default;
+                            clicked => { root.status-filter-changed(2); }
+                        }
                     }
                     Text {
                         text: "預覽耗時：" + root.stat-elapsed;
@@ -402,10 +521,76 @@ export component AppWindow inherits Window {
     if root.show-add-folder : AddFolderDialog {
         width: 100%;
         height: 100%;
+        recursive <=> root.folder-opt-recursive;
+        extensions <=> root.folder-opt-extensions;
+        import-mode <=> root.folder-opt-mode;
         cancel => { root.show-add-folder = false; }
         confirm(rec, ext, mode) => {
             root.show-add-folder = false;
             root.confirm-add-folder(rec, ext, mode);
+        }
+    }
+
+    if root.show-preset-manager : PresetManagerDialog {
+        width: 100%;
+        height: 100%;
+        presets: root.saved-presets;
+        current-method-count: root.methods.length;
+        close => { root.show-preset-manager = false; }
+        apply-saved-preset(i) => {
+            root.show-preset-manager = false;
+            root.apply-saved-preset(i);
+        }
+        delete-saved-preset(i) => { root.delete-saved-preset(i); }
+        save-named-preset(name) => { root.save-named-preset(name); }
+        import-json-preset => {
+            root.show-preset-manager = false;
+            root.load-preset();
+        }
+        export-json-preset => {
+            root.show-preset-manager = false;
+            root.save-preset();
+        }
+    }
+
+    if root.show-regex-helper : RegexHelperDialog {
+        width: 100%;
+        height: 100%;
+        recipes: root.regex-recipes;
+        active-tab <=> root.regex-helper-tab;
+        test-pattern <=> root.regex-test-pattern;
+        test-replace <=> root.regex-test-replace;
+        test-sample <=> root.regex-test-sample;
+        test-result: root.regex-test-result;
+        test-error: root.regex-test-error;
+        test-match-count: root.regex-test-match-count;
+        test-captures: root.regex-test-captures;
+        close => { root.show-regex-helper = false; }
+        apply-recipe(pat, repl) => {
+            root.show-regex-helper = false;
+            root.apply-regex-recipe(pat, repl);
+        }
+        test-inputs-changed(p, r, s) => { root.regex-test-changed(p, r, s); }
+        apply-tested-regex(pat, repl) => {
+            root.show-regex-helper = false;
+            root.apply-regex-recipe(pat, repl);
+        }
+    }
+
+    if root.show-manual-rename : ManualRenameDialog {
+        width: 100%;
+        height: 100%;
+        orig-name: root.inspector-orig;
+        draft-name <=> root.manual-rename-draft;
+        has-override: root.inspector-manual;
+        cancel => { root.show-manual-rename = false; }
+        clear-override => {
+            root.show-manual-rename = false;
+            root.clear-manual-override();
+        }
+        confirm(name) => {
+            root.show-manual-rename = false;
+            root.commit-manual-rename(name);
         }
     }
 
@@ -473,7 +658,12 @@ export component AppWindow inherits Window {
         message: root.progress-message;
         progress: root.progress-value;
         done: root.progress-done;
+        can-quick-undo: root.progress-can-quick-undo;
         failures: root.progress-failures;
         close => { root.show-progress = false; }
+        quick-undo => {
+            root.show-progress = false;
+            root.quick-undo-last-batch();
+        }
     }
 }

@@ -3,7 +3,7 @@
 
 import { ListView } from "std-widgets.slint";
 import { BaTokens } from "../tokens.slint";
-import { PreviewRowData } from "../types.slint";
+import { ExtChipItem, PreviewRowData } from "../types.slint";
 import {
     BaCheckbox,
     BaChevronIcon,
@@ -12,6 +12,7 @@ import {
     BaMiniButton,
     BaSectionBadge,
     BaSegment3,
+    BaTagChip,
 } from "../components.slint";
 
 component SortHeaderCell inherits Rectangle {
@@ -58,6 +59,7 @@ component SortHeaderCell inherits Rectangle {
 
 export component PreviewTablePanel inherits Rectangle {
     in property <[PreviewRowData]> rows;
+    in property <[ExtChipItem]> ext-chips;
     in property <int> total-files: 0;
     in property <int> visible-files: 0;
     in-out property <string> filter-text: "";
@@ -71,6 +73,10 @@ export component PreviewTablePanel inherits Rectangle {
     in property <string> inspector-new: "";
     in property <string> inspector-dir: "";
     in property <string> inspector-meta: "";
+    in property <bool> inspector-manual: false;
+
+    // Context menu popup state
+    in-out property <bool> ctx-menu-open: false;
 
     callback filter-changed(string);
     callback status-filter-changed(int);
@@ -85,6 +91,13 @@ export component PreviewTablePanel inherits Rectangle {
     callback move-selected-up();
     callback move-selected-down();
     callback reveal-selected-in-explorer();
+    callback refresh-disk();
+    callback open-manual-rename();
+    callback clear-manual-override();
+    callback copy-selected-orig();
+    callback copy-selected-new();
+    callback keep-only-selected-ext();
+    callback exclude-selected-ext();
 
     public function focus-filter() {
         filter-input.focus-input();
@@ -113,17 +126,9 @@ export component PreviewTablePanel inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 110px;
                 text <=> root.filter-text;
-                placeholder: "篩選原檔名、新檔名或目錄… (Ctrl+F)";
+                placeholder: "篩選檔名、目錄，或 .jpg 篩副檔名… (Ctrl+F)";
+                clearable: true;
                 edited(t) => { root.filter-changed(t); }
-            }
-
-            if root.filter-text != "" : BaMiniButton {
-                height: 28px;
-                icon-kind: 3;
-                clicked => {
-                    root.filter-text = "";
-                    root.filter-changed("");
-                }
             }
 
             BaSegment3 {
@@ -149,19 +154,27 @@ export component PreviewTablePanel inherits Rectangle {
         HorizontalLayout {
             spacing: 4px;
 
-            BaFlatButton { text: "全選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.select-all(); } }
-            BaFlatButton { text: "全不選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.deselect-all(); } }
-            BaFlatButton { text: "反選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.invert-selection(); } }
+            BaFlatButton { text: "全勾選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.select-all(); } }
+            BaFlatButton { text: "全取消"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.deselect-all(); } }
+            BaFlatButton { text: "反選勾選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.invert-selection(); } }
 
             Rectangle { width: 1px; background: BaTokens.line; }
 
             BaFlatButton { text: "上移"; height: 24px; font-size: 11px; enabled: root.selected-row > 0; clicked => { root.move-selected-up(); } }
             BaFlatButton { text: "下移"; height: 24px; font-size: 11px; enabled: root.selected-row >= 0 && root.selected-row + 1 < root.visible-files; clicked => { root.move-selected-down(); } }
-            BaFlatButton { text: "移除"; height: 24px; font-size: 11px; enabled: root.selected-row >= 0; clicked => { root.remove-selected-row(); } }
+            BaFlatButton { text: "移除此列"; height: 24px; font-size: 11px; enabled: root.selected-row >= 0; clicked => { root.remove-selected-row(); } }
             BaFlatButton { text: "清無變更"; height: 24px; font-size: 11px; enabled: root.total-files > 0; clicked => { root.remove-unchanged-rows(); } }
 
             Rectangle { horizontal-stretch: 1; background: transparent; }
 
+            BaFlatButton {
+                text: "刷新";
+                height: 24px;
+                font-size: 11px;
+                variant: 0;
+                enabled: root.total-files > 0;
+                clicked => { root.refresh-disk(); }
+            }
             BaFlatButton {
                 text: "開啟位置";
                 height: 24px;
@@ -169,6 +182,33 @@ export component PreviewTablePanel inherits Rectangle {
                 variant: 1;
                 enabled: root.selected-row >= 0;
                 clicked => { root.reveal-selected-in-explorer(); }
+            }
+        }
+
+        // Quick Extension Filter Bar (auto-appears when 2+ distinct extensions are loaded)
+        if root.ext-chips.length >= 2 : HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            Text {
+                text: "副檔名：";
+                font-family: BaTokens.font-ui;
+                font-size: 11px;
+                color: BaTokens.muted;
+                vertical-alignment: center;
+            }
+            BaTagChip {
+                text: "全部";
+                clicked => {
+                    root.filter-text = "";
+                    root.filter-changed("");
+                }
+            }
+            for chip in root.ext-chips : BaTagChip {
+                text: chip.ext + " (" + chip.count + ")";
+                clicked => {
+                    root.filter-text = chip.ext;
+                    root.filter-changed(chip.ext);
+                }
             }
         }
 
@@ -283,7 +323,7 @@ export component PreviewTablePanel inherits Rectangle {
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "支援 Ctrl+O 加入檔案、Ctrl+Shift+O 加入資料夾，或於「設定」註冊 Windows 右鍵選單";
+                            text: "支援 Ctrl+O 加入檔案、Ctrl+Shift+O 加入資料夾、Ctrl+V 貼上檔案，或於「設定」註冊右鍵選單";
                             font-family: BaTokens.font-ui;
                             font-size: 12px;
                             color: BaTokens.muted;
@@ -320,7 +360,20 @@ export component PreviewTablePanel inherits Rectangle {
                                 : (mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg);
 
                         TouchArea {
-                            clicked => { root.select-row(idx); }
+                            clicked => {
+                                root.ctx-menu-open = false;
+                                root.select-row(idx);
+                            }
+                            double-clicked => {
+                                root.select-row(idx);
+                                root.open-manual-rename();
+                            }
+                            pointer-event(ev) => {
+                                if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                                    root.select-row(idx);
+                                    root.ctx-menu-open = true;
+                                }
+                            }
                         }
 
                         Rectangle {
@@ -496,17 +549,18 @@ export component PreviewTablePanel inherits Rectangle {
 
             VerticalLayout {
                 padding: 8px;
-                spacing: 4px;
+                spacing: 5px;
 
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
-                        text: "原名稱：";
+                        text: root.inspector-manual ? "手動名：" : "原名稱：";
                         font-family: BaTokens.font-ui;
                         font-size: 11px;
                         font-weight: 700;
-                        color: BaTokens.muted;
+                        color: root.inspector-manual ? BaTokens.status-warn-fg : BaTokens.muted;
                         width: 48px;
+                        vertical-alignment: center;
                     }
                     Text {
                         horizontal-stretch: 1;
@@ -514,6 +568,7 @@ export component PreviewTablePanel inherits Rectangle {
                         font-family: BaTokens.font-mono;
                         font-size: 11.5px;
                         color: BaTokens.ink;
+                        vertical-alignment: center;
                         overflow: elide;
                     }
                     Text {
@@ -522,6 +577,7 @@ export component PreviewTablePanel inherits Rectangle {
                         font-size: 11.5px;
                         font-weight: 700;
                         color: BaTokens.icon;
+                        vertical-alignment: center;
                     }
                     Text {
                         horizontal-stretch: 1;
@@ -529,13 +585,14 @@ export component PreviewTablePanel inherits Rectangle {
                         font-family: BaTokens.font-mono;
                         font-size: 11.5px;
                         font-weight: 700;
-                        color: BaTokens.status-ready-fg;
+                        color: root.inspector-orig != root.inspector-new ? BaTokens.status-ready-fg : BaTokens.muted;
+                        vertical-alignment: center;
                         overflow: elide;
                     }
                 }
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 6px;
                     Text {
                         text: "路徑：";
                         font-family: BaTokens.font-ui;
@@ -543,6 +600,7 @@ export component PreviewTablePanel inherits Rectangle {
                         font-weight: 700;
                         color: BaTokens.muted;
                         width: 48px;
+                        vertical-alignment: center;
                     }
                     Text {
                         horizontal-stretch: 1;
@@ -550,15 +608,70 @@ export component PreviewTablePanel inherits Rectangle {
                         font-family: BaTokens.font-ui;
                         font-size: 11px;
                         color: BaTokens.muted;
+                        vertical-alignment: center;
                         overflow: elide;
                     }
                     if root.inspector-meta != "" : Text {
                         text: root.inspector-meta;
                         font-family: BaTokens.font-mono;
-                        font-size: 11px;
+                        font-size: 10.5px;
                         color: BaTokens.navy;
+                        vertical-alignment: center;
                     }
+                    BaTagChip { text: "微調檔名"; clicked => { root.open-manual-rename(); } }
+                    if root.inspector-manual : BaTagChip { text: "恢復規則"; clicked => { root.clear-manual-override(); } }
+                    BaTagChip { text: "複製原名"; clicked => { root.copy-selected-orig(); } }
+                    BaTagChip { text: "複製新名"; clicked => { root.copy-selected-new(); } }
                 }
+            }
+        }
+    }
+
+    // Right-Click Row Action Menu Overlay
+    if root.ctx-menu-open && root.selected-row >= 0 : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000018;
+
+        TouchArea {
+            clicked => { root.ctx-menu-open = false; }
+        }
+
+        Rectangle {
+            width: 230px;
+            height: root.inspector-manual ? 298px : 266px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: BaTokens.navy;
+            background: BaTokens.paper-bg;
+            clip: true;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+
+                Text {
+                    text: root.inspector-orig;
+                    font-family: BaTokens.font-mono;
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: BaTokens.navy;
+                    overflow: elide;
+                }
+                Rectangle { height: 1px; background: BaTokens.line; }
+
+                BaFlatButton { height: 28px; font-size: 11.5px; variant: 1; text: "手動微調此列新檔名…"; clicked => { root.ctx-menu-open = false; root.open-manual-rename(); } }
+                if root.inspector-manual : BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "恢復使用規則計算"; clicked => { root.ctx-menu-open = false; root.clear-manual-override(); } }
+                BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "複製原檔名"; clicked => { root.ctx-menu-open = false; root.copy-selected-orig(); } }
+                BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "複製新檔名"; clicked => { root.ctx-menu-open = false; root.copy-selected-new(); } }
+                Rectangle { height: 1px; background: #EAF0F4; }
+                BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "僅保留同副檔名檔案"; clicked => { root.ctx-menu-open = false; root.keep-only-selected-ext(); } }
+                BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "排除所有同副檔名檔案"; clicked => { root.ctx-menu-open = false; root.exclude-selected-ext(); } }
+                Rectangle { height: 1px; background: #EAF0F4; }
+                BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "在檔案總管開啟位置"; clicked => { root.ctx-menu-open = false; root.reveal-selected-in-explorer(); } }
+                BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "從清單移除此項目"; clicked => { root.ctx-menu-open = false; root.remove-selected-row(); } }
             }
         }
     }

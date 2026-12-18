@@ -1,0 +1,752 @@
+// Additional ergonomic dialogs:
+// - PresetManagerDialog: built-in named preset library + JSON import/export
+// - RegexHelperDialog: practical batch-renaming regex recipes + live capture group tester
+// - ManualRenameDialog: single-row manual filename override
+
+import { ScrollView } from "std-widgets.slint";
+import { BaTokens } from "../tokens.slint";
+import { RegexCaptureRow, RegexRecipeItem, SavedPresetItem } from "../types.slint";
+import {
+    BaCloseIcon,
+    BaFlatButton,
+    BaInput,
+    BaSkewButton,
+    BaTagChip,
+} from "../components.slint";
+
+export component PresetManagerDialog inherits Rectangle {
+    in property <[SavedPresetItem]> presets;
+    in property <int> current-method-count: 0;
+    in-out property <string> save-name: "";
+
+    callback close();
+    callback apply-saved-preset(int);
+    callback delete-saved-preset(int);
+    callback save-named-preset(string);
+    callback import-json-preset();
+    callback export-json-preset();
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: min(620px, parent.width - 48px);
+        height: min(500px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 50px;
+                background: BaTokens.dialog-header-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    alignment: space-between;
+                    Rectangle { width: 30px; background: transparent; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "我的預設方案 (Presets)";
+                            font-family: BaTokens.font-ui;
+                            font-size: 14.5px;
+                            font-weight: 800;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            width: 44px;
+                            height: 3px;
+                            x: (parent.width - self.width) / 2;
+                            background: BaTokens.yellow-line;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: pclose-ta.has-hover ? BaTokens.btn-pale : transparent;
+                            BaCloseIcon { x: 10px; y: 10px; icon-color: BaTokens.ink; }
+                            pclose-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 16px;
+                spacing: 12px;
+
+                // Save current pipeline row
+                Rectangle {
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: BaTokens.panel-border;
+                    background: BaTokens.paper-bg;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+                        Text {
+                            text: "將目前 " + root.current-method-count + " 條規則存為常用預設：";
+                            font-family: BaTokens.font-ui;
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: BaTokens.navy;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            BaInput {
+                                horizontal-stretch: 1;
+                                text <=> root.save-name;
+                                placeholder: "輸入預設名稱，例如：相機照片整理";
+                            }
+                            BaFlatButton {
+                                text: "儲存預設";
+                                variant: 2;
+                                height: 28px;
+                                enabled: root.current-method-count > 0 && root.save-name != "";
+                                clicked => {
+                                    root.save-named-preset(root.save-name);
+                                    root.save-name = "";
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Saved presets list
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: BaTokens.line;
+                    background: BaTokens.paper-bg;
+                    clip: true;
+
+                    if root.presets.length == 0 : VerticalLayout {
+                        alignment: center;
+                        padding: 18px;
+                        spacing: 6px;
+                        Text {
+                            text: "尚未儲存任何常用預設";
+                            font-family: BaTokens.font-ui;
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "在上方輸入名稱即可把目前的規則存起來，之後點一下就能快速切換";
+                            font-family: BaTokens.font-ui;
+                            font-size: 11.5px;
+                            color: BaTokens.muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.presets.length > 0 : preset-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+
+                        VerticalLayout {
+                            width: preset-scroll.visible-width;
+                            alignment: start;
+
+                            for item[idx] in root.presets : Rectangle {
+                                width: 100%;
+                                height: 54px;
+                                background: mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg;
+
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    width: 100%;
+                                    height: 1px;
+                                    background: #EAF0F4;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: item.name + "  (" + item.count + " 條規則)";
+                                            font-family: BaTokens.font-ui;
+                                            font-size: 12.5px;
+                                            font-weight: 700;
+                                            color: BaTokens.navy;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: item.summary;
+                                            font-family: BaTokens.font-mono;
+                                            font-size: 10.5px;
+                                            color: BaTokens.muted;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            BaFlatButton {
+                                                text: "套用";
+                                                variant: 2;
+                                                height: 26px;
+                                                font-size: 11px;
+                                                clicked => { root.apply-saved-preset(idx); }
+                                            }
+                                            BaFlatButton {
+                                                text: "刪除";
+                                                variant: 0;
+                                                height: 26px;
+                                                font-size: 11px;
+                                                clicked => { root.delete-saved-preset(idx); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 54px;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 11px;
+                    padding-bottom: 11px;
+                    spacing: 8px;
+
+                    BaFlatButton {
+                        text: "匯入 .json…";
+                        variant: 1;
+                        height: 30px;
+                        clicked => { root.import-json-preset(); }
+                    }
+                    BaFlatButton {
+                        text: "匯出 .json…";
+                        variant: 1;
+                        height: 30px;
+                        enabled: root.current-method-count > 0;
+                        clicked => { root.export-json-preset(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    BaFlatButton {
+                        text: "關閉";
+                        variant: 0;
+                        height: 30px;
+                        min-width: 72px;
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component RegexHelperDialog inherits Rectangle {
+    in property <[RegexRecipeItem]> recipes;
+    in-out property <int> active-tab: 0; // 0=Recipes, 1=Live Tester
+    in-out property <string> test-pattern: "";
+    in-out property <string> test-replace: "";
+    in-out property <string> test-sample: "";
+    in property <string> test-result: "";
+    in property <string> test-error: "";
+    in property <int> test-match-count: 0;
+    in property <[RegexCaptureRow]> test-captures;
+
+    callback close();
+    callback apply-recipe(string, string);
+    callback test-inputs-changed(string, string, string);
+    callback apply-tested-regex(string, string);
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: min(680px, parent.width - 48px);
+        height: min(540px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 50px;
+                background: BaTokens.dialog-header-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    alignment: space-between;
+                    Rectangle { width: 30px; background: transparent; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "正則表達式助手 (Regex Helper)";
+                            font-family: BaTokens.font-ui;
+                            font-size: 14.5px;
+                            font-weight: 800;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            width: 48px;
+                            height: 3px;
+                            x: (parent.width - self.width) / 2;
+                            background: BaTokens.yellow-line;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: rclose-ta.has-hover ? BaTokens.btn-pale : transparent;
+                            BaCloseIcon { x: 10px; y: 10px; icon-color: BaTokens.ink; }
+                            rclose-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    BaFlatButton {
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        text: "常用改名範本（一鍵套用）";
+                        active: root.active-tab == 0;
+                        clicked => { root.active-tab = 0; }
+                    }
+                    BaFlatButton {
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        text: "即時捕獲測試（查看 $1 / $2）";
+                        active: root.active-tab == 1;
+                        clicked => { root.active-tab = 1; }
+                    }
+                }
+
+                // Tab 0: Built-in practical regex recipes
+                if root.active-tab == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: BaTokens.line;
+                    background: BaTokens.paper-bg;
+                    clip: true;
+
+                    recipe-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+
+                        VerticalLayout {
+                            width: recipe-scroll.visible-width;
+                            alignment: start;
+
+                            for r[idx] in root.recipes : Rectangle {
+                                width: 100%;
+                                height: 64px;
+                                background: mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg;
+
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    width: 100%;
+                                    height: 1px;
+                                    background: #EAF0F4;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: r.title;
+                                            font-family: BaTokens.font-ui;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            color: BaTokens.navy;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: r.pattern + (r.replace-with != "" ? ("  →  " + r.replace-with) : "  →  (清空)");
+                                            font-family: BaTokens.font-mono;
+                                            font-size: 11px;
+                                            color: BaTokens.status-ready-fg;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: "範例：" + r.example;
+                                            font-family: BaTokens.font-mono;
+                                            font-size: 10.5px;
+                                            color: BaTokens.muted;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        BaFlatButton {
+                                            text: "套用";
+                                            variant: 2;
+                                            height: 28px;
+                                            font-size: 11px;
+                                            clicked => { root.apply-recipe(r.pattern, r.replace-with); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Tab 1: Live Capture Group Tester
+                if root.active-tab == 1 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { text: "正則規則 (Find)"; font-size: 11px; font-weight: 700; color: BaTokens.muted; font-family: BaTokens.font-ui; }
+                            BaInput {
+                                text <=> root.test-pattern;
+                                placeholder: "例如：^(.+?)[_\\s-]+(\\d+)$";
+                                mono: true;
+                                invalid: root.test-error != "";
+                                edited(t) => { root.test-inputs-changed(t, root.test-replace, root.test-sample); }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            Text { text: "替換模板（支援 $1 / \\1 / ${1:upper} / ${1:lower}）"; font-size: 11px; font-weight: 700; color: BaTokens.muted; font-family: BaTokens.font-ui; }
+                            BaInput {
+                                text <=> root.test-replace;
+                                placeholder: "例如：${1:title}_$2";
+                                mono: true;
+                                edited(t) => { root.test-inputs-changed(root.test-pattern, t, root.test-sample); }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text { text: "測試檔名（預設帶入目前選取列的主檔名，可自由修改）"; font-size: 11px; font-weight: 700; color: BaTokens.muted; font-family: BaTokens.font-ui; }
+                        BaInput {
+                            text <=> root.test-sample;
+                            placeholder: "輸入測試檔名…";
+                            mono: true;
+                            edited(t) => { root.test-inputs-changed(root.test-pattern, root.test-replace, t); }
+                        }
+                    }
+
+                    if root.test-error != "" : Rectangle {
+                        background: BaTokens.status-err-bg;
+                        border-radius: 4px;
+                        HorizontalLayout {
+                            padding: 8px;
+                            Text {
+                                text: root.test-error;
+                                font-family: BaTokens.font-ui;
+                                font-size: 11.5px;
+                                color: BaTokens.status-err-fg;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Live Result Preview Box
+                    Rectangle {
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: BaTokens.panel-border;
+                        background: BaTokens.paper-bg;
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            Text {
+                                text: root.test-match-count > 0 ? ("匹配 " + root.test-match-count + " 處 →") : "未匹配 →";
+                                font-family: BaTokens.font-ui;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                color: root.test-match-count > 0 ? BaTokens.status-ok-fg : BaTokens.muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.test-result;
+                                font-family: BaTokens.font-mono;
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                color: BaTokens.status-ready-fg;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // Captured Groups Table
+                    Rectangle {
+                        vertical-stretch: 1;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: BaTokens.line;
+                        background: BaTokens.paper-bg;
+                        clip: true;
+
+                        if root.test-captures.length == 0 : Text {
+                            text: "目前沒有捕獲群組（在正則中用小括號 ( ) 即可分組並在替換欄使用 $1、$2…）";
+                            font-family: BaTokens.font-ui;
+                            font-size: 11.5px;
+                            color: BaTokens.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        if root.test-captures.length > 0 : cap-scroll := ScrollView {
+                            width: 100%;
+                            height: 100%;
+                            content-width: self.visible-width;
+
+                            VerticalLayout {
+                                width: cap-scroll.visible-width;
+                                alignment: start;
+
+                                for cap[i] in root.test-captures : Rectangle {
+                                    width: 100%;
+                                    height: 30px;
+                                    background: mod(i, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg;
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 10px;
+                                        Text {
+                                            width: 120px;
+                                            text: cap.token;
+                                            font-family: BaTokens.font-mono;
+                                            font-size: 11.5px;
+                                            font-weight: 700;
+                                            color: BaTokens.navy;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: cap.value;
+                                            font-family: BaTokens.font-mono;
+                                            font-size: 11.5px;
+                                            color: BaTokens.ink;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "語法提示：支援 $1 與 \\1 反向引用，以及 ${1:upper}（大寫）、${1:lower}（小寫）、${1:title}（首字大寫）。";
+                    font-family: BaTokens.font-ui;
+                    font-size: 11px;
+                    color: BaTokens.muted;
+                }
+            }
+
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 54px;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 11px;
+                    padding-bottom: 11px;
+                    spacing: 10px;
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    BaFlatButton {
+                        text: "關閉";
+                        variant: 0;
+                        height: 30px;
+                        min-width: 72px;
+                        clicked => { root.close(); }
+                    }
+                    if root.active-tab == 1 : BaSkewButton {
+                        text: "寫回此規則";
+                        variant: 1;
+                        width: 120px;
+                        height: 30px;
+                        enabled: root.test-error == "";
+                        clicked => { root.apply-tested-regex(root.test-pattern, root.test-replace); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ManualRenameDialog inherits Rectangle {
+    in property <string> orig-name: "";
+    in-out property <string> draft-name: "";
+    in property <bool> has-override: false;
+
+    callback cancel();
+    callback clear-override();
+    callback confirm(string);
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: 480px;
+        height: 230px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 48px;
+                background: BaTokens.dialog-header-bg;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Text {
+                        text: "手動微調此列新檔名";
+                        font-family: BaTokens.font-ui;
+                        font-size: 14.5px;
+                        font-weight: 800;
+                        color: BaTokens.navy;
+                        horizontal-alignment: center;
+                    }
+                    Rectangle {
+                        width: 44px;
+                        height: 3px;
+                        x: (parent.width - self.width) / 2;
+                        background: BaTokens.yellow-line;
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 16px;
+                spacing: 8px;
+
+                Text {
+                    text: "原檔名：" + root.orig-name;
+                    font-family: BaTokens.font-mono;
+                    font-size: 11.5px;
+                    color: BaTokens.muted;
+                    overflow: elide;
+                }
+
+                BaInput {
+                    text <=> root.draft-name;
+                    placeholder: "輸入完整新檔名（含副檔名）…";
+                    mono: true;
+                }
+
+                Text {
+                    text: "手動微調僅套用於此單一檔案，仍會自動檢查衝突與非法字元。";
+                    font-family: BaTokens.font-ui;
+                    font-size: 11px;
+                    color: BaTokens.muted;
+                }
+            }
+
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 54px;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 11px;
+                    padding-bottom: 11px;
+                    spacing: 8px;
+
+                    if root.has-override : BaFlatButton {
+                        text: "恢復規則計算";
+                        variant: 0;
+                        height: 30px;
+                        clicked => { root.clear-override(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    BaFlatButton {
+                        text: "取消";
+                        variant: 0;
+                        height: 30px;
+                        min-width: 68px;
+                        clicked => { root.cancel(); }
+                    }
+                    BaSkewButton {
+                        text: "套用微調";
+                        variant: 1;
+                        width: 112px;
+                        height: 30px;
+                        enabled: root.draft-name != "";
+                        clicked => { root.confirm(root.draft-name); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,6 @@
 //! Thin UI bridge connecting pure Rust `core` modules to Slint views.
 
+pub mod clipboard;
 pub mod drag_drop;
 pub mod file_dialog;
 pub mod method_mapper;

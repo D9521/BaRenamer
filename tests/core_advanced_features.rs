@@ -18,7 +18,11 @@ use barenamer::core::metadata::MetadataCache;
 use barenamer::core::model::{
     ApplyTo, BatchMode, ConflictPolicy, DirPool, FileEntry, PreviewResult, RowStatus, natural_cmp,
 };
-use barenamer::core::pipeline::{CompiledPipeline, MethodNode, RenameMethod, ReplaceOccurrence};
+use barenamer::core::pipeline::{
+    CompiledPipeline, MethodNode, RenameMethod, ReplaceOccurrence, ReplacePair,
+};
+use barenamer::core::preset::{delete_saved_preset, list_saved_presets, save_named_preset};
+use barenamer::core::regex_tools::inspect_regex_match;
 use barenamer::core::scanner::{ScanOptions, scan_paths_incremental};
 use barenamer::core::undo::UndoStore;
 use std::collections::HashSet;
@@ -140,6 +144,7 @@ fn test_replace_supports_tags_in_replacement_string() {
             find: "IMG".into(),
             replace_with: "<DirName:1>_<Inc Nr:1:1:2>".into(),
             is_regex: false,
+            is_wildcard: false,
             case_sensitive: true,
             occurrence: ReplaceOccurrence::All,
             apply_to: ApplyTo::Name,
@@ -395,4 +400,224 @@ fn test_portable_mode_switch_roundtrip_and_undo_migration() {
         false,
     );
     assert_eq!(relaunched_std.mode(), StorageMode::Standard);
+}
+
+#[test]
+fn test_enhanced_regex_backreferences_case_modifiers_and_inspector() {
+    let mut dirs = DirPool::new();
+    let d = dirs.intern(Path::new(r"C:\Media"));
+    let entries = vec![
+        FileEntry::new(0, d, "artist_one - song_name.mp3", false, 10, 0, 0),
+        FileEntry::new(1, d, "img-0042_edit.jpg", false, 10, 0, 0),
+    ];
+
+    // 1. Classic \1 / \2 backreferences + inline ${1:title} / ${2:upper} case transforms
+    let nodes = vec![MethodNode::new(
+        1,
+        RenameMethod::Replace {
+            find: r"^(.+?)\s*-\s*(.+)$".into(),
+            replace_with: r"${2:title} [\1]".into(),
+            is_regex: true,
+            is_wildcard: false,
+            case_sensitive: false,
+            occurrence: ReplaceOccurrence::All,
+            apply_to: ApplyTo::Name,
+        },
+    )];
+    let compiled = CompiledPipeline::compile(&nodes).unwrap();
+    let mut cache = MetadataCache::new();
+    let out = compiled
+        .evaluate_batch(&entries, &dirs, &mut cache, None)
+        .unwrap();
+    assert_eq!(
+        out[0].new_name.as_deref(),
+        Some("Song_Name [artist_one].mp3")
+    );
+
+    // 2. Named capture group + :upper transform + live RegexMatchInspection
+    let insp = inspect_regex_match(
+        r"^(?P<prefix>[a-z]+)-(\d+)_.*$",
+        "${prefix:upper}_$2",
+        false,
+        ReplaceOccurrence::All,
+        "img-0042_edit",
+    )
+    .unwrap();
+    assert!(insp.matched);
+    assert_eq!(insp.match_count, 1);
+    assert_eq!(insp.result_preview, "IMG_0042");
+    assert_eq!(insp.captures.len(), 3);
+    assert!(insp.captures[1].token.contains("prefix"));
+    assert_eq!(insp.captures[1].value, "img");
+    assert_eq!(insp.captures[2].value, "0042");
+
+    // 3. Invalid regex produces clean single-line Traditional Chinese error
+    let err_msg = inspect_regex_match("([unclosed", "$1", false, ReplaceOccurrence::All, "abc")
+        .unwrap_err();
+    assert!(err_msg.starts_with("正則語法錯誤："));
+    assert!(!err_msg.contains('\n'));
+
+    // 4. ListReplace supports <Tag> and \1 regex backreferences
+    let list_nodes = vec![MethodNode::new(
+        2,
+        RenameMethod::ListReplace {
+            pairs: vec![ReplacePair {
+                find: r"^([a-z]+)-(\d+).*".into(),
+                replace_with: r"\1_<Inc Nr:1:1:2>_\2".into(),
+            }],
+            case_sensitive: false,
+            is_regex: true,
+            apply_to: ApplyTo::Name,
+        },
+    )];
+    let list_compiled = CompiledPipeline::compile(&list_nodes).unwrap();
+    let list_out = list_compiled
+        .evaluate_batch(&entries, &dirs, &mut cache, None)
+        .unwrap();
+    assert_eq!(list_out[1].new_name.as_deref(), Some("img_02_0042.jpg"));
+}
+
+#[test]
+fn test_name_list_method_and_manual_overrides() {
+    let mut dirs = DirPool::new();
+    let d = dirs.intern(Path::new(r"C:\Anime"));
+    let entries = vec![
+        FileEntry::new(10, d, "ep1.mkv", false, 100, 0, 0),
+        FileEntry::new(20, d, "ep2.mkv", false, 100, 0, 0),
+        FileEntry::new(30, d, "ep3.mkv", false, 100, 0, 0),
+    ];
+
+    let nodes = vec![MethodNode::new(
+        1,
+        RenameMethod::NameList {
+            lines: vec!["第01集 開端".into(), "".into(), "第03集 重逢".into()],
+            apply_to: ApplyTo::Name,
+        },
+    )];
+    let compiled = CompiledPipeline::compile(&nodes).unwrap();
+    let mut cache = MetadataCache::new();
+
+    let mut overrides = std::collections::HashMap::new();
+    overrides.insert(20u32, "特別篇_手動微調.mkv".to_string());
+
+    let out = compiled
+        .evaluate_batch_full(&entries, &dirs, &mut cache, None, false, Some(&overrides))
+        .unwrap();
+    assert_eq!(out[0].new_name.as_deref(), Some("第01集 開端.mkv"));
+    assert_eq!(out[1].new_name.as_deref(), Some("特別篇_手動微調.mkv"));
+    assert_eq!(out[2].new_name.as_deref(), Some("第03集 重逢.mkv"));
+}
+
+#[test]
+fn test_named_preset_library_crud_and_portable_migration() {
+    let exe_tmp = tempdir().unwrap();
+    let std_tmp = tempdir().unwrap();
+
+    let layout = StorageLayout::resolve(
+        Some(exe_tmp.path().to_path_buf()),
+        std_tmp.path().to_path_buf(),
+        false,
+    );
+    let methods = vec![MethodNode::new(
+        1,
+        RenameMethod::NewName {
+            pattern: "Trip_<Inc Nr:1:1:3>".into(),
+            apply_to: ApplyTo::Name,
+        },
+    )];
+
+    let saved_path = save_named_preset(&layout.presets_dir(), "旅遊/整理:預設", methods).unwrap();
+    assert!(saved_path.is_file());
+
+    let listed = list_saved_presets(&layout.presets_dir());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "旅遊/整理:預設");
+    assert_eq!(listed[0].method_count, 1);
+
+    // Switching Standard -> Portable automatically migrates presets too!
+    let portable = layout
+        .switch_mode(StorageMode::Portable, &AppConfig::default())
+        .unwrap();
+    let portable_presets = list_saved_presets(&portable.presets_dir());
+    assert_eq!(portable_presets.len(), 1);
+    assert_eq!(portable_presets[0].name, "旅遊/整理:預設");
+
+    // Delete saved preset cleanly
+    delete_saved_preset(&portable.presets_dir(), &portable_presets[0].path).unwrap();
+    assert!(list_saved_presets(&portable.presets_dir()).is_empty());
+}
+
+#[test]
+fn test_wildcard_mode_dot_star_no_double_replace_and_ext_leading_dot() {
+    let mut dirs = DirPool::new();
+    let d = dirs.intern(Path::new(r"C:\Archives"));
+    let entries = vec![
+        FileEntry::new(0, d, "pack1.rar", false, 10, 0, 0),
+        FileEntry::new(1, d, "pack2.7z", false, 10, 0, 0),
+    ];
+    let mut cache = MetadataCache::new();
+
+    // 1. Wildcard `*` -> `.zip` on Extension: works cleanly, strips leading dot, never outputs `zipzip` or `..zip`!
+    let wc_nodes = vec![MethodNode::new(
+        1,
+        RenameMethod::Replace {
+            find: "*".into(),
+            replace_with: ".zip".into(),
+            is_regex: false,
+            is_wildcard: true,
+            case_sensitive: false,
+            occurrence: ReplaceOccurrence::All,
+            apply_to: ApplyTo::Extension,
+        },
+    )];
+    let wc_compiled = CompiledPipeline::compile(&wc_nodes).unwrap();
+    let wc_out = wc_compiled
+        .evaluate_batch(&entries, &dirs, &mut cache, None)
+        .unwrap();
+    assert_eq!(wc_out[0].new_name.as_deref(), Some("pack1.zip"));
+    assert_eq!(wc_out[1].new_name.as_deref(), Some("pack2.zip"));
+
+    // 2. Regex `.*` -> `zip` on ReplaceOccurrence::All produces `zip` (NOT `zipzip`!)
+    let re_nodes = vec![MethodNode::new(
+        2,
+        RenameMethod::Replace {
+            find: ".*".into(),
+            replace_with: "zip".into(),
+            is_regex: true,
+            is_wildcard: false,
+            case_sensitive: false,
+            occurrence: ReplaceOccurrence::All,
+            apply_to: ApplyTo::Extension,
+        },
+    )];
+    let re_compiled = CompiledPipeline::compile(&re_nodes).unwrap();
+    let re_out = re_compiled
+        .evaluate_batch(&entries, &dirs, &mut cache, None)
+        .unwrap();
+    assert_eq!(re_out[0].new_name.as_deref(), Some("pack1.zip"));
+    assert_eq!(re_out[1].new_name.as_deref(), Some("pack2.zip"));
+
+    // 3. Bare `*` in Regex gives a helpful Traditional Chinese tip mentioning Wildcard / `.+`
+    let bad_err = inspect_regex_match("*", "zip", false, ReplaceOccurrence::All, "rar")
+        .unwrap_err();
+    assert!(bad_err.contains("萬用字元"));
+    assert!(bad_err.contains(".+"));
+
+    // 4. Wildcard `?` single-char match in RemovePattern
+    let q_entries = vec![FileEntry::new(0, d, "IMG_001_final.jpg", false, 10, 0, 0)];
+    let q_nodes = vec![MethodNode::new(
+        3,
+        RenameMethod::RemovePattern {
+            pattern: "IMG_???_".into(),
+            is_regex: false,
+            is_wildcard: true,
+            case_sensitive: false,
+            apply_to: ApplyTo::Name,
+        },
+    )];
+    let q_out = CompiledPipeline::compile(&q_nodes)
+        .unwrap()
+        .evaluate_batch(&q_entries, &dirs, &mut cache, None)
+        .unwrap();
+    assert_eq!(q_out[0].new_name.as_deref(), Some("final.jpg"));
 }
