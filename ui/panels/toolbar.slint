@@ -8,6 +8,7 @@ export component TopToolbar inherits Rectangle {
     in property <int> conflict-policy: 0;  // 0=Fail, 1=AppendNumber, 2=Ignore
     in-out property <string> target-dir: "";
     in property <int> undo-count: 0;
+    in property <string> available-update-tag: "";
     in property <bool> can-start: false;
     in property <bool> is-busy: false;
 
@@ -21,6 +22,7 @@ export component TopToolbar inherits Rectangle {
     callback open-preset-manager();
     callback open-undo-dialog();
     callback open-settings();
+    callback open-update-dialog();
     callback start-batch();
 
     vertical-stretch: 0;
@@ -114,6 +116,14 @@ export component TopToolbar inherits Rectangle {
                     font-size: 12px;
                     enabled: !root.is-busy;
                     clicked => { root.open-settings(); }
+                }
+                if root.available-update-tag != "" : BaFlatButton {
+                    text: "更新 " + root.available-update-tag;
+                    variant: 2;
+                    height: 30px;
+                    font-size: 12px;
+                    enabled: !root.is-busy;
+                    clicked => { root.open-update-dialog(); }
                 }
 
                 Rectangle { horizontal-stretch: 1; background: transparent; }

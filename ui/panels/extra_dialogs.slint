@@ -750,3 +750,231 @@ export component ManualRenameDialog inherits Rectangle {
         }
     }
 }
+
+export component UpdateDialog inherits Rectangle {
+    in property <string> current-version: "";
+    in property <string> new-version: "";
+    in property <string> size-text: "";
+    in property <string> release-notes: "";
+    in property <bool> downloading: false;
+    in property <float> progress: 0.0;
+    in property <string> status-text: "";
+    in property <string> error-text: "";
+
+    callback close();
+    callback start-download();
+    callback cancel-download();
+    callback skip-version();
+    callback open-github-page();
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: min(560px, parent.width - 48px);
+        height: min(440px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 50px;
+                background: BaTokens.dialog-header-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    alignment: space-between;
+                    Rectangle { width: 30px; background: transparent; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "發現新版本 " + root.new-version;
+                            font-family: BaTokens.font-ui;
+                            font-size: 14.5px;
+                            font-weight: 800;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            width: 48px;
+                            height: 3px;
+                            x: (parent.width - self.width) / 2;
+                            background: BaTokens.yellow-line;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: !root.downloading && uclose-ta.has-hover ? BaTokens.btn-pale : transparent;
+                            if !root.downloading : BaCloseIcon { x: 10px; y: 10px; icon-color: BaTokens.ink; }
+                            uclose-ta := TouchArea {
+                                enabled: !root.downloading;
+                                mouse-cursor: !root.downloading ? pointer : default;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 16px;
+                spacing: 10px;
+
+                // Version comparison bar
+                Rectangle {
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: BaTokens.panel-border;
+                    background: BaTokens.paper-bg;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        Text {
+                            text: "v" + root.current-version + "  →  " + root.new-version;
+                            font-family: BaTokens.font-mono;
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: BaTokens.status-ready-fg;
+                            vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                        if root.size-text != "" : Text {
+                            text: "檔案大小：" + root.size-text;
+                            font-family: BaTokens.font-mono;
+                            font-size: 11px;
+                            color: BaTokens.muted;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Release notes box
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: BaTokens.line;
+                    background: BaTokens.paper-bg;
+                    clip: true;
+
+                    notes-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+
+                        VerticalLayout {
+                            width: notes-scroll.visible-width;
+                            padding: 12px;
+                            alignment: start;
+                            Text {
+                                text: root.release-notes != "" ? root.release-notes : "（此版本未附更新說明，下載完成後會自動驗證 SHA-256 並重啟至最新版。）";
+                                font-family: BaTokens.font-ui;
+                                font-size: 11.5px;
+                                color: BaTokens.ink;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                if root.downloading : VerticalLayout {
+                    spacing: 5px;
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: #E2EAF0;
+                        clip: true;
+                        Rectangle {
+                            x: 0;
+                            height: 100%;
+                            width: parent.width * max(0.0, min(1.0, root.progress));
+                            background: BaTokens.cyan;
+                        }
+                    }
+                    Text {
+                        text: root.status-text;
+                        font-family: BaTokens.font-mono;
+                        font-size: 11px;
+                        color: BaTokens.navy;
+                    }
+                }
+
+                if root.error-text != "" : Rectangle {
+                    border-radius: 4px;
+                    background: BaTokens.status-err-bg;
+                    HorizontalLayout {
+                        padding: 8px;
+                        Text {
+                            text: root.error-text;
+                            font-family: BaTokens.font-ui;
+                            font-size: 11.5px;
+                            color: BaTokens.status-err-fg;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 54px;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 11px;
+                    padding-bottom: 11px;
+                    spacing: 8px;
+
+                    BaFlatButton {
+                        text: "前往 GitHub";
+                        variant: 0;
+                        height: 30px;
+                        clicked => { root.open-github-page(); }
+                    }
+                    if !root.downloading : BaFlatButton {
+                        text: "略過此版";
+                        variant: 0;
+                        height: 30px;
+                        clicked => { root.skip-version(); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                    if root.downloading : BaFlatButton {
+                        text: "取消下載";
+                        variant: 0;
+                        height: 30px;
+                        clicked => { root.cancel-download(); }
+                    }
+                    if !root.downloading : BaFlatButton {
+                        text: "稍後";
+                        variant: 0;
+                        height: 30px;
+                        min-width: 60px;
+                        clicked => { root.close(); }
+                    }
+                    if !root.downloading : BaSkewButton {
+                        text: "下載並自動更新";
+                        variant: 0;
+                        width: 142px;
+                        height: 30px;
+                        clicked => { root.start-download(); }
+                    }
+                }
+            }
+        }
+    }
+}

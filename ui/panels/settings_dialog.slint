@@ -90,6 +90,7 @@ export component SettingsDialog inherits Rectangle {
     callback toggle-context-menu();
     callback toggle-portable-mode();
     callback open-config-folder();
+    callback check-for-updates();
     callback open-undo-folder();
     callback clear-undo-history();
 
@@ -362,6 +363,48 @@ export component SettingsDialog inherits Rectangle {
                                                 font-size: 11.5px;
                                                 font-weight: 700;
                                                 color: root.draft.portable-mode ? BaTokens.status-ok-fg : BaTokens.muted;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 100%;
+                                    border-radius: 5px;
+                                    border-width: 1px;
+                                    border-color: BaTokens.panel-border;
+                                    background: BaTokens.paper-bg;
+
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 6px;
+
+                                        SettingGroupTitle { title: "軟體自動更新（GitHub Releases）"; }
+
+                                        SettingSwitchRow {
+                                            title: "啟動時自動檢查 GitHub 新版本";
+                                            help: "背景靜默檢查是否有新版本發佈；發現更新時將於工具列提示，經您確認後才會下載並驗證 SHA-256 自動替換。";
+                                            checked: root.draft.auto-check-updates;
+                                            toggled(v) => { root.draft.auto-check-updates = v; }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-top: 4px;
+                                            spacing: 12px;
+                                            alignment: start;
+                                            BaFlatButton {
+                                                text: "立即檢查更新";
+                                                variant: 1;
+                                                height: 30px;
+                                                clicked => { root.check-for-updates(); }
+                                            }
+                                            Text {
+                                                text: "目前版本：v" + root.draft.current-version;
+                                                font-family: BaTokens.font-mono;
+                                                font-size: 11.5px;
+                                                font-weight: 700;
+                                                color: BaTokens.navy;
                                                 vertical-alignment: center;
                                             }
                                         }

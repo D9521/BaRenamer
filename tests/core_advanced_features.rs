@@ -25,6 +25,11 @@ use barenamer::core::preset::{delete_saved_preset, list_saved_presets, save_name
 use barenamer::core::regex_tools::inspect_regex_match;
 use barenamer::core::scanner::{ScanOptions, scan_paths_incremental};
 use barenamer::core::undo::UndoStore;
+use barenamer::core::updater::{
+    SemVer, UpdateCheckResult, apply_staged_executable, backup_exe_path, cleanup_update_artifacts,
+    compute_file_sha256, parse_github_release_json, parse_sha256_for_asset, staging_exe_path,
+    validate_https_github_url,
+};
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
@@ -620,4 +625,120 @@ fn test_wildcard_mode_dot_star_no_double_replace_and_ext_leading_dot() {
         .evaluate_batch(&q_entries, &dirs, &mut cache, None)
         .unwrap();
     assert_eq!(q_out[0].new_name.as_deref(), Some("final.jpg"));
+}
+
+#[test]
+fn test_updater_semver_json_sha256_url_guard_and_atomic_swap() {
+    // 1. SemVer parsing & ordering
+    assert!(SemVer::parse("v0.3.0").unwrap() < SemVer::parse("v0.4.0").unwrap());
+    assert!(SemVer::parse("0.3.0").unwrap() < SemVer::parse("0.3.1").unwrap());
+    assert_eq!(SemVer::parse("v0.3.0"), SemVer::parse("0.3.0"));
+    assert!(SemVer::parse("not-a-version").is_none());
+
+    // 2. HTTPS & GitHub host allowlist
+    assert!(validate_https_github_url("https://github.com/D9521/BaRenamer/releases/download/v0.4.0/BaRenamer.exe").is_ok());
+    assert!(validate_https_github_url("http://github.com/D9521/BaRenamer/releases").is_err());
+    assert!(validate_https_github_url("https://evil.example.com/BaRenamer.exe").is_err());
+
+    // 3. GitHub Releases JSON parsing
+    let sample_json = r#"{
+        "tag_name": "v0.4.0",
+        "html_url": "https://github.com/D9521/BaRenamer/releases/tag/v0.4.0",
+        "body": "新增自動更新功能",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            {
+                "name": "BaRenamer-v0.4.0-windows-x86_64.exe",
+                "browser_download_url": "https://github.com/D9521/BaRenamer/releases/download/v0.4.0/BaRenamer-v0.4.0-windows-x86_64.exe",
+                "size": 12000000
+            },
+            {
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/D9521/BaRenamer/releases/download/v0.4.0/SHA256SUMS.txt",
+                "size": 215
+            }
+        ]
+    }"#;
+
+    let res = parse_github_release_json(sample_json, "0.3.0").unwrap();
+    match res {
+        UpdateCheckResult::Available(info) => {
+            assert_eq!(info.tag_name, "v0.4.0");
+            assert_eq!(info.exe_asset_name, "BaRenamer-v0.4.0-windows-x86_64.exe");
+            assert!(info.sha256sums_url.is_some());
+            assert_eq!(info.notes, "新增自動更新功能");
+        }
+        other => panic!("expected Available, got {other:?}"),
+    }
+
+    // Same or newer local version -> UpToDate
+    assert!(matches!(
+        parse_github_release_json(sample_json, "0.4.0").unwrap(),
+        UpdateCheckResult::UpToDate { .. }
+    ));
+
+    // 4. SHA-256 parsing & file hashing
+    let tmp = tempdir().unwrap();
+    let exe_path = tmp.path().join("BaRenamer.exe");
+    let staged_path = staging_exe_path(&exe_path);
+    fs::write(&exe_path, b"OLD_BINARY_V3").unwrap();
+    fs::write(&staged_path, b"NEW_BINARY_V4").unwrap();
+
+    let actual_sha = compute_file_sha256(&staged_path).unwrap();
+    let sums = format!(
+        "\u{feff}0000000000000000000000000000000000000000000000000000000000000000  other.zip\n{actual_sha}  BaRenamer-v0.4.0-windows-x86_64.exe\n"
+    );
+    assert_eq!(
+        parse_sha256_for_asset(&sums, "BaRenamer-v0.4.0-windows-x86_64.exe").as_deref(),
+        Some(actual_sha.as_str())
+    );
+
+    // 5. Atomic executable swap & cleanup
+    apply_staged_executable(&exe_path, &staged_path).unwrap();
+    assert_eq!(fs::read(&exe_path).unwrap(), b"NEW_BINARY_V4");
+    assert_eq!(fs::read(backup_exe_path(&exe_path)).unwrap(), b"OLD_BINARY_V3");
+    assert!(!staged_path.exists());
+
+    cleanup_update_artifacts(&exe_path);
+    assert!(!backup_exe_path(&exe_path).exists());
+    assert_eq!(fs::read(&exe_path).unwrap(), b"NEW_BINARY_V4");
+}
+
+#[test]
+#[ignore = "requires live internet access to GitHub Releases"]
+fn test_live_github_winhttp_check_and_verified_download() {
+    use barenamer::core::updater::{check_latest_release, download_and_verify_release};
+    use std::sync::atomic::AtomicBool;
+
+    // 1. Live WinHTTP API check against D9521/BaRenamer (v0.3.0 is current, so UpToDate)
+    let check = check_latest_release().expect("live GitHub API check via WinHTTP must succeed");
+    println!("Live check result: {check:?}");
+
+    // 2. Also simulate an older local version "0.1.0" to test full download + SHA256SUMS.txt + PE check!
+    let json_raw = {
+        // Re-fetch release metadata by parsing a known v0.3.0 download URL via live download_and_verify_release
+        barenamer::core::updater::ReleaseInfo {
+            tag_name: "v0.3.0".to_string(),
+            version: SemVer::parse("0.3.0").unwrap(),
+            html_url: "https://github.com/D9521/BaRenamer/releases/tag/v0.3.0".to_string(),
+            notes: String::new(),
+            exe_asset_name: "BaRenamer-v0.3.0-windows-x86_64.exe".to_string(),
+            exe_download_url: "https://github.com/D9521/BaRenamer/releases/download/v0.3.0/BaRenamer-v0.3.0-windows-x86_64.exe".to_string(),
+            exe_size: 12_041_216,
+            sha256sums_url: Some("https://github.com/D9521/BaRenamer/releases/download/v0.3.0/SHA256SUMS.txt".to_string()),
+        }
+    };
+    let tmp = tempdir().unwrap();
+    let fake_exe = tmp.path().join("BaRenamer.exe");
+    fs::write(&fake_exe, b"MZ_OLD").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut last_done = 0u64;
+    let staged = download_and_verify_release(&json_raw, &fake_exe, &cancel, |done, _total| {
+        last_done = done;
+    })
+    .expect("live GitHub download + SHA-256 verification must succeed");
+    println!("Downloaded & SHA-256 verified {last_done} bytes -> {}", staged.display());
+    assert!(staged.is_file());
+    assert!(last_done > 5_000_000);
 }

@@ -26,11 +26,17 @@ use barenamer::core::shell_ext::{
     unregister_context_menu,
 };
 use barenamer::core::undo::{UndoBatch, UndoItemCheck, UndoStore};
+use barenamer::core::updater::{
+    CURRENT_VERSION, ReleaseInfo, UpdateCheckResult, apply_staged_executable,
+    cleanup_update_artifacts,
+};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use ui_bridge::clipboard;
 use ui_bridge::drag_drop::{apply_saved_window_geometry, attach_window_hooks};
@@ -45,6 +51,7 @@ use ui_bridge::table_model::{
     PreviewTableModel, TableStore, apply_stats_to_window, sort_column_from_id,
     status_filter_from_id, sync_inspector_to_window,
 };
+use ui_bridge::update_runner::{UpdateEvent, spawn_update_check, spawn_update_download};
 use ui_bridge::worker::{BackgroundWorker, PreviewJob, WorkerCommand, WorkerEvent};
 
 thread_local! {
@@ -75,6 +82,9 @@ struct AppState {
     pending_import_paths: Vec<PathBuf>,
     import_coalesce_timer: Timer,
     toast_timer: Timer,
+    available_update: Option<ReleaseInfo>,
+    update_check_in_flight: bool,
+    update_cancel_flag: Arc<AtomicBool>,
     worker: Rc<BackgroundWorker>,
 }
 
@@ -259,6 +269,8 @@ impl AppState {
             portable_mode: self.storage.is_portable(),
             portable_forced_cli: self.storage.is_forced_by_cli(),
             config_path_display: SharedString::from(self.storage.display_config_path()),
+            auto_check_updates: self.config.auto_check_updates,
+            current_version: SharedString::from(CURRENT_VERSION),
         }
     }
 
@@ -281,6 +293,7 @@ impl AppState {
         self.config.undo_max_batches = data.undo_max_batches.clamp(5, 500) as usize;
         self.config.undo_retention_days = data.undo_retention_days.clamp(1, 365) as u64;
         self.config.live_disk_check = data.live_disk_check;
+        self.config.auto_check_updates = data.auto_check_updates;
 
         self.undo_store = UndoStore::with_dir(self.storage.undo_dir())
             .with_limits(self.config.undo_max_batches, self.config.undo_retention_days);
@@ -518,8 +531,9 @@ fn main() {
             .collect()
     };
 
+    let is_post_update_relaunch = args.iter().any(|a| a == "--updated");
     let ipc_listener = if audit_report_path.is_none() {
-        match acquire_or_forward(&startup_paths) {
+        match acquire_or_forward(&startup_paths, is_post_update_relaunch) {
             InstanceRole::Primary(listener) => Some(listener),
             InstanceRole::ForwardedToExisting => return,
         }
@@ -560,10 +574,11 @@ fn main() {
         });
     }
 
-    // Automatically upgrade any previously registered context menu from old "Player" -> "Document".
+    // Automatically upgrade any previously registered context menu & clean up leftover `.old`/`.new` update files.
     if audit_report_path.is_none()
         && let Ok(exe) = std::env::current_exe()
     {
+        cleanup_update_artifacts(&exe);
         refresh_context_menu_if_registered(&exe);
     }
 
@@ -649,6 +664,9 @@ fn main() {
         pending_import_paths: Vec::new(),
         import_coalesce_timer: Timer::default(),
         toast_timer: Timer::default(),
+        available_update: None,
+        update_check_in_flight: false,
+        update_cancel_flag: Arc::new(AtomicBool::new(false)),
         worker,
     }));
     UI_STATE.with(|cell| {
@@ -710,6 +728,27 @@ fn main() {
     }
 
     let is_audit_mode = audit_report_path.is_some();
+    if is_post_update_relaunch {
+        state
+            .borrow()
+            .show_toast(&app, format!("已成功更新至 v{CURRENT_VERSION}"));
+    }
+
+    // Silent background update check 1.5s after launch when enabled.
+    let _startup_update_timer = if !is_audit_mode && state.borrow().config.auto_check_updates {
+        let t = Timer::default();
+        let weak_upd = app.as_weak();
+        let st_upd = Rc::clone(&state);
+        t.start(TimerMode::SingleShot, Duration::from_millis(1500), move || {
+            if let Some(w) = weak_upd.upgrade() {
+                dispatch_update_check(&w, &st_upd, false);
+            }
+        });
+        Some(t)
+    } else {
+        None
+    };
+
     let _audit_timer = audit_report_path.map(|report_path| {
         schedule_memory_audit(&app, Rc::clone(&state), report_path)
     });
@@ -1110,6 +1149,94 @@ fn wire_ui_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             let dir = st.borrow().storage.active_data_dir();
             let _ = std::fs::create_dir_all(&dir);
             open_in_explorer(&dir, false);
+        });
+    }
+    // Auto-Update Callbacks
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_check_for_updates(move || {
+            let Some(w) = weak.upgrade() else { return };
+            dispatch_update_check(&w, &st, true);
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_open_update_dialog(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let info_opt = st.borrow().available_update.clone();
+            if let Some(info) = info_opt {
+                open_update_dialog_for(&w, &info);
+            } else {
+                dispatch_update_check(&w, &st, true);
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_start_update_download(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let (info_opt, cancel_flag) = {
+                let s = st.borrow();
+                s.update_cancel_flag.store(false, Ordering::Relaxed);
+                (s.available_update.clone(), Arc::clone(&s.update_cancel_flag))
+            };
+            let Some(info) = info_opt else { return };
+            let Ok(current_exe) = std::env::current_exe() else {
+                w.set_update_error_text(SharedString::from("無法取得目前執行檔路徑"));
+                return;
+            };
+            w.set_update_downloading(true);
+            w.set_update_progress(0.0);
+            w.set_update_error_text(SharedString::default());
+            w.set_update_status_text(SharedString::from("正在連線至 GitHub 下載更新檔…"));
+
+            let weak_cb = weak.clone();
+            spawn_update_download(info, current_exe, cancel_flag, move |ev| {
+                let w2 = weak_cb.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(win) = w2.upgrade() else { return };
+                    let state_opt = UI_STATE.with(|cell| cell.borrow().clone());
+                    if let Some(state_rc) = state_opt {
+                        handle_update_event(&win, &state_rc, ev);
+                    }
+                });
+            });
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        app.on_cancel_update_download(move || {
+            st.borrow().update_cancel_flag.store(true, Ordering::Relaxed);
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        let weak = app.as_weak();
+        app.on_skip_update_version(move || {
+            let mut s = st.borrow_mut();
+            if let Some(info) = s.available_update.clone() {
+                s.config.skipped_update_version = info.tag_name.clone();
+                s.persist_config();
+                if let Some(w) = weak.upgrade() {
+                    w.set_available_update_tag(SharedString::default());
+                    s.show_toast(&w, format!("已略過版本 {}（之後仍可於設定手動檢查）", info.tag_name));
+                }
+            }
+        });
+    }
+    {
+        let st = Rc::clone(state);
+        app.on_open_update_github(move || {
+            let url = st
+                .borrow()
+                .available_update
+                .as_ref()
+                .map(|i| i.html_url.clone())
+                .unwrap_or_else(|| "https://github.com/D9521/BaRenamer/releases".to_string());
+            open_url_in_browser(&url);
         });
     }
     {
@@ -2303,6 +2430,178 @@ fn open_in_explorer(path: &std::path::Path, select_item: bool) {
     #[cfg(not(windows))]
     {
         let _ = (path, select_item);
+    }
+}
+
+fn open_url_in_browser(url: &str) {
+    if !url.starts_with("https://github.com/") {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+    }
+}
+
+fn dispatch_update_check(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, manual: bool) {
+    {
+        let mut s = state_rc.borrow_mut();
+        if s.update_check_in_flight {
+            if manual {
+                s.show_toast(window, "正在檢查更新中，請稍候…");
+            }
+            return;
+        }
+        s.update_check_in_flight = true;
+        if manual {
+            s.show_toast(window, "正在連線至 GitHub 檢查最新版本…");
+        }
+    }
+
+    let weak = window.as_weak();
+    spawn_update_check(manual, move |ev| {
+        let w2 = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = w2.upgrade() else { return };
+            let state_opt = UI_STATE.with(|cell| cell.borrow().clone());
+            if let Some(st) = state_opt {
+                handle_update_event(&win, &st, ev);
+            }
+        });
+    });
+}
+
+fn open_update_dialog_for(window: &AppWindow, info: &ReleaseInfo) {
+    let size_text = if info.exe_size > 0 {
+        format!("{:.2} MB", info.exe_size as f64 / (1024.0 * 1024.0))
+    } else {
+        String::new()
+    };
+    window.set_update_current_version(SharedString::from(CURRENT_VERSION));
+    window.set_update_new_version(SharedString::from(info.tag_name.as_str()));
+    window.set_update_size_text(SharedString::from(size_text));
+    window.set_update_notes(SharedString::from(info.notes.as_str()));
+    window.set_update_downloading(false);
+    window.set_update_progress(0.0);
+    window.set_update_status_text(SharedString::default());
+    window.set_update_error_text(SharedString::default());
+    window.set_show_update_dialog(true);
+}
+
+fn handle_update_event(window: &AppWindow, state_rc: &Rc<RefCell<AppState>>, event: UpdateEvent) {
+    match event {
+        UpdateEvent::CheckCompleted { manual, result } => {
+            state_rc.borrow_mut().update_check_in_flight = false;
+            match result {
+                Ok(UpdateCheckResult::Available(info)) => {
+                    let skipped = {
+                        let mut s = state_rc.borrow_mut();
+                        let is_skipped = s.config.skipped_update_version == info.tag_name;
+                        s.available_update = Some(info.clone());
+                        is_skipped
+                    };
+                    if !manual && skipped {
+                        return;
+                    }
+                    window.set_available_update_tag(SharedString::from(info.tag_name.as_str()));
+                    if manual {
+                        window.set_show_settings(false);
+                        open_update_dialog_for(window, &info);
+                    } else {
+                        state_rc.borrow().show_toast(
+                            window,
+                            format!(
+                                "發現新版本 {}，點擊上方「更新 {}」即可自動升級",
+                                info.tag_name, info.tag_name
+                            ),
+                        );
+                    }
+                }
+                Ok(UpdateCheckResult::UpToDate { current }) => {
+                    if manual {
+                        state_rc
+                            .borrow()
+                            .show_toast(window, format!("目前 v{current} 已是最新版本"));
+                    }
+                }
+                Err(msg) => {
+                    if manual {
+                        state_rc
+                            .borrow()
+                            .show_toast(window, format!("檢查更新失敗：{msg}"));
+                    }
+                }
+            }
+        }
+        UpdateEvent::DownloadProgress { downloaded, total } => {
+            let ratio = if total > 0 {
+                (downloaded as f64 / total as f64).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            window.set_update_progress(ratio);
+            let done_mb = downloaded as f64 / (1024.0 * 1024.0);
+            let status = if total > 0 {
+                let total_mb = total as f64 / (1024.0 * 1024.0);
+                format!(
+                    "正在下載更新… {done_mb:.2} MB / {total_mb:.2} MB ({:.0}%)",
+                    ratio * 100.0
+                )
+            } else {
+                format!("正在下載更新… {done_mb:.2} MB")
+            };
+            window.set_update_status_text(SharedString::from(status));
+        }
+        UpdateEvent::DownloadVerified {
+            new_version,
+            staged_path,
+        } => {
+            window.set_update_progress(1.0);
+            window.set_update_status_text(SharedString::from(format!(
+                "SHA-256 校驗通過，正在套用 {new_version} 並重新啟動…"
+            )));
+            let Ok(current_exe) = std::env::current_exe() else {
+                window.set_update_downloading(false);
+                window.set_update_error_text(SharedString::from("無法取得目前執行檔路徑"));
+                return;
+            };
+            match apply_staged_executable(&current_exe, &staged_path) {
+                Ok(()) => {
+                    let forced_portable = {
+                        let mut s = state_rc.borrow_mut();
+                        s.config.skipped_update_version.clear();
+                        s.persist_config();
+                        s.storage.is_forced_by_cli()
+                    };
+                    let mut cmd = std::process::Command::new(&current_exe);
+                    cmd.arg("--updated");
+                    if forced_portable {
+                        cmd.arg("--portable");
+                    }
+                    match cmd.spawn() {
+                        Ok(_) => std::process::exit(0),
+                        Err(e) => {
+                            window.set_update_downloading(false);
+                            window.set_update_error_text(SharedString::from(format!(
+                                "更新已套用，但自動重啟失敗（請手動重新開啟程式）：{e}"
+                            )));
+                        }
+                    }
+                }
+                Err(msg) => {
+                    window.set_update_downloading(false);
+                    window.set_update_error_text(SharedString::from(msg));
+                }
+            }
+        }
+        UpdateEvent::DownloadFailed { message } => {
+            window.set_update_downloading(false);
+            window.set_update_error_text(SharedString::from(message));
+        }
     }
 }
 

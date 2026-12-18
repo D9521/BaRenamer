@@ -21,13 +21,22 @@ pub enum InstanceRole {
 /// Attempts to claim primary instance ownership. If another BaRenamer instance is already active,
 /// forwards `startup_paths` to it over localhost (with brief retries for simultaneous Explorer
 /// multi-process launches) and returns `ForwardedToExisting`.
-pub fn acquire_or_forward(startup_paths: &[PathBuf]) -> InstanceRole {
+///
+/// When `wait_for_relaunch` is `true` (used immediately after an in-place auto-update), waits up
+/// to ~3 seconds for the exiting previous instance to release the IPC port so the new version
+/// always starts cleanly.
+pub fn acquire_or_forward(startup_paths: &[PathBuf], wait_for_relaunch: bool) -> InstanceRole {
     let addr: SocketAddr = IPC_ADDR.parse().expect("valid loopback address");
+    let max_attempts = if wait_for_relaunch { 30 } else { 8 };
 
-    for attempt in 0..8 {
+    for attempt in 0..max_attempts {
         match TcpListener::bind(addr) {
             Ok(listener) => return InstanceRole::Primary(listener),
             Err(_) => {
+                if wait_for_relaunch {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
                 if startup_paths.is_empty() {
                     return InstanceRole::ForwardedToExisting;
                 }
@@ -44,7 +53,9 @@ pub fn acquire_or_forward(startup_paths: &[PathBuf]) -> InstanceRole {
     match TcpListener::bind(addr) {
         Ok(listener) => InstanceRole::Primary(listener),
         Err(_) => {
-            let _ = try_forward_paths(addr, startup_paths);
+            if !wait_for_relaunch {
+                let _ = try_forward_paths(addr, startup_paths);
+            }
             InstanceRole::ForwardedToExisting
         }
     }

@@ -30,6 +30,7 @@ import {
     ManualRenameDialog,
     PresetManagerDialog,
     RegexHelperDialog,
+    UpdateDialog,
 } from "panels/extra_dialogs.slint";
 
 export {
@@ -121,6 +122,18 @@ export component AppWindow inherits Window {
     in-out property <bool> show-manual-rename: false;
     in-out property <string> manual-rename-draft: "";
 
+    // --- Auto-Update State ---
+    in property <string> available-update-tag: "";
+    in-out property <bool> show-update-dialog: false;
+    in property <string> update-current-version: "";
+    in property <string> update-new-version: "";
+    in property <string> update-size-text: "";
+    in property <string> update-notes: "";
+    in property <bool> update-downloading: false;
+    in property <float> update-progress: 0.0;
+    in property <string> update-status-text: "";
+    in property <string> update-error-text: "";
+
     in-out property <bool> show-tag-browser: false;
     in-out property <int> tag-browser-cat: 0;
     in property <[TagCatalogItem]> tag-catalog;
@@ -167,6 +180,12 @@ export component AppWindow inherits Window {
     callback toggle-context-menu();
     callback toggle-portable-mode();
     callback open-config-folder();
+    callback check-for-updates();
+    callback open-update-dialog();
+    callback start-update-download();
+    callback cancel-update-download();
+    callback skip-update-version();
+    callback open-update-github();
     callback open-undo-folder();
     callback clear-undo-history();
     callback request-start-batch();
@@ -235,6 +254,7 @@ export component AppWindow inherits Window {
             if event.text == Key.Escape {
                 if preview-panel.ctx-menu-open { preview-panel.ctx-menu-open = false; return accept; }
                 if root.show-manual-rename { root.show-manual-rename = false; return accept; }
+                if root.show-update-dialog && !root.update-downloading { root.show-update-dialog = false; return accept; }
                 if root.show-regex-helper { root.show-regex-helper = false; return accept; }
                 if root.show-preset-manager { root.show-preset-manager = false; return accept; }
                 if root.show-tag-browser { root.show-tag-browser = false; return accept; }
@@ -283,7 +303,7 @@ export component AppWindow inherits Window {
             }
             if !root.show-settings && !root.show-undo-dialog && !root.show-add-folder
                 && !root.show-tag-browser && !root.show-batch-confirm
-                && !root.show-preset-manager && !root.show-regex-helper && !root.show-manual-rename
+                && !root.show-preset-manager && !root.show-regex-helper && !root.show-manual-rename && !root.show-update-dialog
             {
                 if event.text == Key.UpArrow {
                     root.move-selection-delta(-1);
@@ -312,6 +332,7 @@ export component AppWindow inherits Window {
                 conflict-policy: root.conflict-policy;
                 target-dir <=> root.target-dir;
                 undo-count: root.undo-count;
+                available-update-tag: root.available-update-tag;
                 can-start: root.stat-changed > 0 && root.stat-issues == 0;
                 is-busy: root.is-busy;
 
@@ -325,6 +346,7 @@ export component AppWindow inherits Window {
                 open-preset-manager => { root.open-preset-manager(); }
                 open-undo-dialog => { root.open-undo-dialog(); }
                 open-settings => { root.open-settings(); }
+                open-update-dialog => { root.open-update-dialog(); }
                 start-batch => { root.request-start-batch(); }
             }
 
@@ -594,6 +616,27 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.show-update-dialog : UpdateDialog {
+        width: 100%;
+        height: 100%;
+        current-version: root.update-current-version;
+        new-version: root.update-new-version;
+        size-text: root.update-size-text;
+        release-notes: root.update-notes;
+        downloading: root.update-downloading;
+        progress: root.update-progress;
+        status-text: root.update-status-text;
+        error-text: root.update-error-text;
+        close => { root.show-update-dialog = false; }
+        start-download => { root.start-update-download(); }
+        cancel-download => { root.cancel-update-download(); }
+        skip-version => {
+            root.show-update-dialog = false;
+            root.skip-update-version();
+        }
+        open-github-page => { root.open-update-github(); }
+    }
+
     if root.show-settings : SettingsDialog {
         width: 100%;
         height: 100%;
@@ -606,6 +649,7 @@ export component AppWindow inherits Window {
         toggle-context-menu => { root.toggle-context-menu(); }
         toggle-portable-mode => { root.toggle-portable-mode(); }
         open-config-folder => { root.open-config-folder(); }
+        check-for-updates => { root.check-for-updates(); }
         open-undo-folder => { root.open-undo-folder(); }
         clear-undo-history => { root.clear-undo-history(); }
     }

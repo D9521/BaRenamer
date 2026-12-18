@@ -6,4 +6,5 @@ pub mod file_dialog;
 pub mod method_mapper;
 pub mod single_instance;
 pub mod table_model;
+pub mod update_runner;
 pub mod worker;

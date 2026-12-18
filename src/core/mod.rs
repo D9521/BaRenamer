@@ -13,3 +13,4 @@ pub mod scanner;
 pub mod shell_ext;
 pub mod tags;
 pub mod undo;
+pub mod updater;

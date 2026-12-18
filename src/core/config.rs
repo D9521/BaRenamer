@@ -334,6 +334,10 @@ pub struct AppConfig {
     pub undo_max_batches: usize,
     pub undo_retention_days: u64,
     pub live_disk_check: bool,
+
+    // --- Auto-Update ---
+    pub auto_check_updates: bool,
+    pub skipped_update_version: String,
 }
 
 impl Default for AppConfig {
@@ -367,6 +371,8 @@ impl Default for AppConfig {
             undo_max_batches: 50,
             undo_retention_days: 30,
             live_disk_check: true,
+            auto_check_updates: true,
+            skipped_update_version: String::new(),
         }
     }
 }
