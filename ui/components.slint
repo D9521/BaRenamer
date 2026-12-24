@@ -59,6 +59,71 @@ export component BaCloseIcon inherits Path {
     LineTo { x: 2; y: 8; }
 }
 
+// Crisp font-independent vector Undo arrow (left-return hook).
+export component BaUndoIcon inherits Path {
+    in property <color> icon-color: BaTokens.icon;
+    width: 12px;
+    height: 12px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: root.icon-color;
+    stroke-width: 1.55px;
+    fill: transparent;
+    MoveTo { x: 5.2; y: 1.8; }
+    LineTo { x: 2.0; y: 4.5; }
+    LineTo { x: 5.2; y: 7.2; }
+    MoveTo { x: 2.4; y: 4.5; }
+    LineTo { x: 7.6; y: 4.5; }
+    LineTo { x: 9.8; y: 6.4; }
+    LineTo { x: 9.8; y: 8.2; }
+    LineTo { x: 7.6; y: 10.0; }
+    LineTo { x: 4.4; y: 10.0; }
+}
+
+// Crisp font-independent vector Redo arrow (right-return hook).
+export component BaRedoIcon inherits Path {
+    in property <color> icon-color: BaTokens.icon;
+    width: 12px;
+    height: 12px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: root.icon-color;
+    stroke-width: 1.55px;
+    fill: transparent;
+    MoveTo { x: 6.8; y: 1.8; }
+    LineTo { x: 10.0; y: 4.5; }
+    LineTo { x: 6.8; y: 7.2; }
+    MoveTo { x: 9.6; y: 4.5; }
+    LineTo { x: 4.4; y: 4.5; }
+    LineTo { x: 2.2; y: 6.4; }
+    LineTo { x: 2.2; y: 8.2; }
+    LineTo { x: 4.4; y: 10.0; }
+    LineTo { x: 7.6; y: 10.0; }
+}
+
+// Crisp font-independent vector right arrow for diff/mapping indicators.
+export component BaArrowRightIcon inherits Path {
+    in property <color> icon-color: BaTokens.icon;
+    width: 12px;
+    height: 10px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 12;
+    viewbox-height: 10;
+    stroke: root.icon-color;
+    stroke-width: 1.6px;
+    fill: transparent;
+    MoveTo { x: 1.5; y: 5.0; }
+    LineTo { x: 10.0; y: 5.0; }
+    MoveTo { x: 6.8; y: 2.0; }
+    LineTo { x: 10.2; y: 5.0; }
+    LineTo { x: 6.8; y: 8.0; }
+}
+
 // 10-degree slanted BA action button for primary static skeleton actions (e.g. Start Batch).
 export component BaSkewButton inherits Rectangle {
     in property <string> text;
@@ -135,7 +200,10 @@ export component BaFlatButton inherits Rectangle {
     in property <bool> active: false;
     // variant: 0 = white, 1 = pale, 2 = cyan
     in property <int> variant: 0;
+    // icon-kind: 0 = none, 1 = undo, 2 = redo
+    in property <int> icon-kind: 0;
     in property <length> font-size: BaTokens.font-body;
+    in property <length> pad-x: 9px;
     callback clicked();
 
     height: 30px;
@@ -158,10 +226,25 @@ export component BaFlatButton inherits Rectangle {
                 : (ta.pressed ? BaTokens.btn-white-active : ta.has-hover ? BaTokens.btn-white-hover : BaTokens.btn-white);
 
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 9px;
+        padding-left: root.pad-x;
+        padding-right: root.pad-x;
+        spacing: root.icon-kind != 0 && root.text != "" ? 4px : 0px;
         alignment: center;
-        Text {
+        if root.icon-kind == 1 : Rectangle {
+            width: 12px;
+            BaUndoIcon {
+                y: (parent.height - self.height) / 2;
+                icon-color: !root.enabled ? BaTokens.disabled-fg : BaTokens.ink;
+            }
+        }
+        if root.icon-kind == 2 : Rectangle {
+            width: 12px;
+            BaRedoIcon {
+                y: (parent.height - self.height) / 2;
+                icon-color: !root.enabled ? BaTokens.disabled-fg : BaTokens.ink;
+            }
+        }
+        if root.text != "" : Text {
             text: root.text;
             font-family: BaTokens.font-ui;
             font-size: root.font-size;
@@ -561,6 +644,7 @@ export component BaSegment4 inherits Rectangle {
     in property <string> opt2;
     in property <string> opt3;
     in property <int> selected: 0;
+    in property <length> font-size: BaTokens.font-small;
     callback changed(int);
 
     height: 28px;
@@ -581,11 +665,56 @@ export component BaSegment4 inherits Rectangle {
             Text {
                 text: item;
                 font-family: BaTokens.font-ui;
-                font-size: BaTokens.font-small;
+                font-size: root.font-size;
                 font-weight: root.selected == idx ? 700 : 500;
                 color: root.selected == idx ? BaTokens.navy : BaTokens.ink;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                overflow: elide;
+            }
+
+            seg-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.changed(idx); }
+            }
+        }
+    }
+}
+
+// Lightweight 5-option segmented switcher (e.g., 5-category Tag Browser).
+export component BaSegment5 inherits Rectangle {
+    in property <string> opt0;
+    in property <string> opt1;
+    in property <string> opt2;
+    in property <string> opt3;
+    in property <string> opt4;
+    in property <int> selected: 0;
+    callback changed(int);
+
+    height: 28px;
+    border-radius: 4px;
+    background: BaTokens.inset-slot-bg;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for item[idx] in [root.opt0, root.opt1, root.opt2, root.opt3, root.opt4] : Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 3px;
+            background: root.selected == idx
+                ? BaTokens.cyan
+                : (seg-ta.has-hover ? BaTokens.btn-pale : BaTokens.paper-bg);
+
+            Text {
+                text: item;
+                font-family: BaTokens.font-ui;
+                font-size: 11px;
+                font-weight: root.selected == idx ? 700 : 500;
+                color: root.selected == idx ? BaTokens.navy : BaTokens.ink;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
             }
 
             seg-ta := TouchArea {

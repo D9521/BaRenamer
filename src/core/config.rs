@@ -22,7 +22,7 @@ pub const CONFIG_FILE_NAME: &str = "config.json";
 pub const UNDO_DIR_NAME: &str = "undo";
 pub const PRESETS_DIR_NAME: &str = "presets";
 
-/// Where BaRenamer stores its configuration and undo journal files.
+/// Where `BaRenamer` stores its configuration and undo journal files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StorageMode {
     /// OS per-user application data directory (`%LOCALAPPDATA%\BaRenamer` on Windows).
@@ -42,13 +42,16 @@ pub struct StorageLayout {
 
 impl StorageLayout {
     /// Returns the OS standard per-user data directory (`%LOCALAPPDATA%\BaRenamer` on Windows).
+    #[must_use]
     pub fn standard_data_dir_default() -> PathBuf {
-        ProjectDirs::from("com", "BaRenamer", "BaRenamer")
-            .map(|p| p.data_local_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from(".barenamer_data"))
+        ProjectDirs::from("com", "BaRenamer", "BaRenamer").map_or_else(
+            || PathBuf::from(".barenamer_data"),
+            |p| p.data_local_dir().to_path_buf(),
+        )
     }
 
     /// Deterministically resolves the active storage layout from explicit inputs.
+    #[must_use]
     pub fn resolve(
         exe_dir: Option<PathBuf>,
         standard_data_dir: PathBuf,
@@ -69,42 +72,54 @@ impl StorageLayout {
     }
 
     /// Detects the active storage layout for the running executable.
+    #[must_use]
     pub fn detect_runtime(force_portable_cli: bool) -> Self {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf));
-        Self::resolve(exe_dir, Self::standard_data_dir_default(), force_portable_cli)
+        Self::resolve(
+            exe_dir,
+            Self::standard_data_dir_default(),
+            force_portable_cli,
+        )
     }
 
+    #[must_use]
     pub fn mode(&self) -> StorageMode {
         self.mode
     }
 
+    #[must_use]
     pub fn is_portable(&self) -> bool {
         self.mode == StorageMode::Portable
     }
 
+    #[must_use]
     pub fn is_forced_by_cli(&self) -> bool {
         self.portable_forced_by_cli
     }
 
+    #[must_use]
     pub fn portable_data_dir(&self) -> Option<PathBuf> {
         self.exe_dir
             .as_ref()
             .map(|dir| dir.join(PORTABLE_DATA_DIR_NAME))
     }
 
+    #[must_use]
     pub fn portable_marker_path(&self) -> Option<PathBuf> {
         self.exe_dir
             .as_ref()
             .map(|dir| dir.join(PORTABLE_MARKER_FILE))
     }
 
+    #[must_use]
     pub fn standard_data_dir(&self) -> &Path {
         &self.standard_data_dir
     }
 
     /// Active root data directory for config and undo journals.
+    #[must_use]
     pub fn active_data_dir(&self) -> PathBuf {
         match self.mode {
             StorageMode::Portable => self
@@ -114,19 +129,23 @@ impl StorageLayout {
         }
     }
 
+    #[must_use]
     pub fn config_path(&self) -> PathBuf {
         self.active_data_dir().join(CONFIG_FILE_NAME)
     }
 
+    #[must_use]
     pub fn undo_dir(&self) -> PathBuf {
         self.active_data_dir().join(UNDO_DIR_NAME)
     }
 
+    #[must_use]
     pub fn presets_dir(&self) -> PathBuf {
         self.active_data_dir().join(PRESETS_DIR_NAME)
     }
 
     /// Human-readable label for Settings footer display.
+    #[must_use]
     pub fn display_config_path(&self) -> String {
         let prefix = if self.is_portable() {
             "便攜模式"
@@ -137,84 +156,90 @@ impl StorageLayout {
     }
 
     /// Switches between `Standard` and `Portable` storage, persisting `current_config` and
-    /// migrating `.jsonl` undo journals non-destructively. Returns a new `StorageLayout`.
+    /// migrating `.jsonl` undo journals & `.json` presets non-destructively.
+    ///
+    /// # Errors
+    /// Returns `CoreError` if directory creation, marker update, config save, or file migration fails.
     pub fn switch_mode(
         &self,
         target_mode: StorageMode,
         current_config: &AppConfig,
     ) -> Result<Self, CoreError> {
         match target_mode {
-            StorageMode::Portable => {
-                let exe_dir = self.exe_dir.as_ref().ok_or_else(|| {
-                    CoreError::io(
-                        Path::new("."),
-                        std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            "無法取得程式所在目錄以啟用便攜模式",
-                        ),
-                    )
-                })?;
-                let data_dir = exe_dir.join(PORTABLE_DATA_DIR_NAME);
-                fs::create_dir_all(&data_dir).map_err(|e| CoreError::io(&data_dir, e))?;
-
-                let marker_path = exe_dir.join(PORTABLE_MARKER_FILE);
-                if !marker_path.exists() {
-                    fs::write(
-                        &marker_path,
-                        "BaRenamer Portable Mode marker. Delete this file (and data/config.json) to return to Standard Mode.\n",
-                    )
-                    .map_err(|e| CoreError::io(&marker_path, e))?;
-                }
-
-                let dst_config = data_dir.join(CONFIG_FILE_NAME);
-                current_config.save_to(&dst_config)?;
-
-                let src_undo = self.standard_data_dir.join(UNDO_DIR_NAME);
-                let dst_undo = data_dir.join(UNDO_DIR_NAME);
-                copy_missing_files_with_ext(&src_undo, &dst_undo, "jsonl")?;
-
-                let src_presets = self.standard_data_dir.join(PRESETS_DIR_NAME);
-                let dst_presets = data_dir.join(PRESETS_DIR_NAME);
-                copy_missing_files_with_ext(&src_presets, &dst_presets, "json")?;
-
-                Ok(Self {
-                    mode: StorageMode::Portable,
-                    exe_dir: self.exe_dir.clone(),
-                    standard_data_dir: self.standard_data_dir.clone(),
-                    portable_forced_by_cli: self.portable_forced_by_cli,
-                })
-            }
-            StorageMode::Standard => {
-                let dst_config = self.standard_data_dir.join(CONFIG_FILE_NAME);
-                current_config.save_to(&dst_config)?;
-
-                if let Some(exe_dir) = &self.exe_dir {
-                    let src_undo = exe_dir.join(PORTABLE_DATA_DIR_NAME).join(UNDO_DIR_NAME);
-                    let dst_undo = self.standard_data_dir.join(UNDO_DIR_NAME);
-                    copy_missing_files_with_ext(&src_undo, &dst_undo, "jsonl")?;
-
-                    let src_presets = exe_dir.join(PORTABLE_DATA_DIR_NAME).join(PRESETS_DIR_NAME);
-                    let dst_presets = self.standard_data_dir.join(PRESETS_DIR_NAME);
-                    copy_missing_files_with_ext(&src_presets, &dst_presets, "json")?;
-
-                    for removable in [
-                        exe_dir.join(PORTABLE_MARKER_FILE),
-                        exe_dir.join(PORTABLE_MARKER_ALT_FILE),
-                        exe_dir.join(PORTABLE_DATA_DIR_NAME).join(CONFIG_FILE_NAME),
-                    ] {
-                        remove_file_if_exists(&removable)?;
-                    }
-                }
-
-                Ok(Self {
-                    mode: StorageMode::Standard,
-                    exe_dir: self.exe_dir.clone(),
-                    standard_data_dir: self.standard_data_dir.clone(),
-                    portable_forced_by_cli: false,
-                })
-            }
+            StorageMode::Portable => self.switch_to_portable(current_config),
+            StorageMode::Standard => self.switch_to_standard(current_config),
         }
     }
+
+    fn switch_to_portable(&self, current_config: &AppConfig) -> Result<Self, CoreError> {
+        let exe_dir = self.exe_dir.as_ref().ok_or_else(|| {
+            CoreError::io(
+                Path::new("."),
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "無法取得程式所在目錄以啟用便攜模式",
+                ),
+            )
+        })?;
+        let data_dir = exe_dir.join(PORTABLE_DATA_DIR_NAME);
+        fs::create_dir_all(&data_dir).map_err(|e| CoreError::io(&data_dir, e))?;
+
+        let marker_path = exe_dir.join(PORTABLE_MARKER_FILE);
+        if !marker_path.exists() {
+            fs::write(
+                &marker_path,
+                "BaRenamer Portable Mode marker. Delete this file (and data/config.json) to return to Standard Mode.\n",
+            )
+            .map_err(|e| CoreError::io(&marker_path, e))?;
+        }
+
+        current_config.save_to(&data_dir.join(CONFIG_FILE_NAME))?;
+        migrate_user_assets(&self.standard_data_dir, &data_dir)?;
+
+        Ok(Self {
+            mode: StorageMode::Portable,
+            exe_dir: self.exe_dir.clone(),
+            standard_data_dir: self.standard_data_dir.clone(),
+            portable_forced_by_cli: self.portable_forced_by_cli,
+        })
+    }
+
+    fn switch_to_standard(&self, current_config: &AppConfig) -> Result<Self, CoreError> {
+        current_config.save_to(&self.standard_data_dir.join(CONFIG_FILE_NAME))?;
+
+        if let Some(exe_dir) = &self.exe_dir {
+            let portable_data = exe_dir.join(PORTABLE_DATA_DIR_NAME);
+            migrate_user_assets(&portable_data, &self.standard_data_dir)?;
+
+            for removable in [
+                exe_dir.join(PORTABLE_MARKER_FILE),
+                exe_dir.join(PORTABLE_MARKER_ALT_FILE),
+                portable_data.join(CONFIG_FILE_NAME),
+            ] {
+                remove_file_if_exists(&removable)?;
+            }
+        }
+
+        Ok(Self {
+            mode: StorageMode::Standard,
+            exe_dir: self.exe_dir.clone(),
+            standard_data_dir: self.standard_data_dir.clone(),
+            portable_forced_by_cli: false,
+        })
+    }
+}
+
+fn migrate_user_assets(src_root: &Path, dst_root: &Path) -> Result<(), CoreError> {
+    copy_missing_files_with_ext(
+        &src_root.join(UNDO_DIR_NAME),
+        &dst_root.join(UNDO_DIR_NAME),
+        "jsonl",
+    )?;
+    copy_missing_files_with_ext(
+        &src_root.join(PRESETS_DIR_NAME),
+        &dst_root.join(PRESETS_DIR_NAME),
+        "json",
+    )
 }
 
 fn has_portable_markers(exe_dir: &Path) -> bool {
@@ -242,9 +267,7 @@ fn copy_missing_files_with_ext(src_dir: &Path, dst_dir: &Path, ext: &str) -> Res
     let mut created_dst = false;
     for entry in entries.flatten() {
         let src_path = entry.path();
-        if !src_path.is_file()
-            || src_path.extension().and_then(|e| e.to_str()) != Some(ext)
-        {
+        if !src_path.is_file() || src_path.extension().and_then(|e| e.to_str()) != Some(ext) {
             continue;
         }
         let Some(file_name) = src_path.file_name() else {
@@ -275,6 +298,7 @@ pub enum IllegalCharPolicy {
 }
 
 impl IllegalCharPolicy {
+    #[must_use]
     pub fn from_index(idx: i32) -> Self {
         match idx {
             1 => Self::Remove,
@@ -283,6 +307,7 @@ impl IllegalCharPolicy {
         }
     }
 
+    #[must_use]
     pub fn to_index(self) -> i32 {
         match self {
             Self::Fail => 0,
@@ -293,6 +318,10 @@ impl IllegalCharPolicy {
 }
 
 /// Persistent application settings & window geometry.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "flat JSON-serialized user preference schema mapped directly to Settings UI checkboxes"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -379,11 +408,13 @@ impl Default for AppConfig {
 
 impl AppConfig {
     /// Returns the default standard config file path (`%LOCALAPPDATA%\BaRenamer\config.json` on Windows).
+    #[must_use]
     pub fn default_path() -> PathBuf {
         StorageLayout::standard_data_dir_default().join(CONFIG_FILE_NAME)
     }
 
     /// Loads config from `path`, gracefully falling back to defaults if missing or corrupt.
+    #[must_use]
     pub fn load_from(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
@@ -391,11 +422,15 @@ impl AppConfig {
         serde_json::from_str(&raw).unwrap_or_default()
     }
 
+    #[must_use]
     pub fn load_default() -> Self {
         Self::load_from(&Self::default_path())
     }
 
     /// Persists config to `path` cleanly.
+    ///
+    /// # Errors
+    /// Returns `CoreError` if directory creation, JSON serialization, or writing fails.
     pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -406,11 +441,14 @@ impl AppConfig {
         fs::write(path, json).map_err(|e| CoreError::io(path, e))
     }
 
+    /// # Errors
+    /// Returns `CoreError` if saving to the default config location fails.
     pub fn save_default(&self) -> Result<(), CoreError> {
         self.save_to(&Self::default_path())
     }
 
     /// Clamps window dimensions and panel width to safe ergonomic bounds.
+    #[must_use]
     pub fn sanitized_dimensions(&self) -> (f32, f32, f32) {
         let w = self.window_width.clamp(960.0, 3840.0);
         let h = self.window_height.clamp(600.0, 2160.0);
@@ -419,6 +457,7 @@ impl AppConfig {
     }
 
     /// Maps `conflict_sep` to UI segmented index: `0="_"`, `1="-"`, `2=" "`, `3="()"`.
+    #[must_use]
     pub fn conflict_sep_index(&self) -> i32 {
         match self.conflict_sep.as_str() {
             "-" => 1,

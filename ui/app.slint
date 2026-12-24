@@ -3,6 +3,8 @@
 
 import { BaTokens } from "tokens.slint";
 import {
+    CsvPreviewRow,
+    DiffSpanItem,
     ExtChipItem,
     FailureItem,
     MethodCardData,
@@ -27,6 +29,8 @@ import {
     UndoBatchDialog,
 } from "panels/dialogs.slint";
 import {
+    BatchSelectDialog,
+    CsvDialog,
     ManualRenameDialog,
     PresetManagerDialog,
     RegexHelperDialog,
@@ -34,6 +38,8 @@ import {
 } from "panels/extra_dialogs.slint";
 
 export {
+    CsvPreviewRow,
+    DiffSpanItem,
     ExtChipItem,
     FailureItem,
     MethodCardData,
@@ -71,6 +77,8 @@ export component AppWindow inherits Window {
     // --- Pipeline & Preview State ---
     in property <[MethodCardData]> methods;
     in property <bool> all-methods-collapsed: false;
+    in property <bool> can-undo-methods: false;
+    in property <bool> can-redo-methods: false;
     in property <int> regex-error-idx: -1;
     in property <string> regex-error-msg: "";
 
@@ -86,6 +94,18 @@ export component AppWindow inherits Window {
     in property <string> inspector-dir: "";
     in property <string> inspector-meta: "";
     in property <bool> inspector-manual: false;
+    in property <[DiffSpanItem]> inspector-diff-orig;
+    in property <[DiffSpanItem]> inspector-diff-new;
+
+    // --- CSV Dialog State ---
+    in-out property <bool> show-csv-dialog: false;
+    in property <string> csv-source-name: "";
+    in property <int> csv-row-count: 0;
+    in property <int> csv-col-count: 0;
+    in property <string> csv-headers-hint: "";
+    in property <[CsvPreviewRow]> csv-preview-rows;
+    in-out property <bool> csv-has-header: true;
+    in-out property <int> csv-match-mode: 0;
 
     // --- Status Bar Metrics ---
     in property <int> stat-total: 0;
@@ -149,12 +169,20 @@ export component AppWindow inherits Window {
     in property <[UndoOpRow]> undo-ops;
     in property <int> undo-selected-count: 0;
 
+    in-out property <bool> show-batch-select: false;
+    in-out property <string> batch-select-pattern: "";
+    in-out property <int> batch-select-mode: 1;
+    in-out property <bool> batch-select-case: false;
+
     in-out property <bool> show-progress: false;
     in property <string> progress-title: "";
     in property <string> progress-message: "";
     in property <float> progress-value: 0.0;
     in property <bool> progress-done: false;
+    in property <bool> progress-can-cancel: false;
+    in property <bool> progress-cancelling: false;
     in property <bool> progress-can-quick-undo: false;
+    in property <bool> progress-can-retry-failed: false;
     in property <[FailureItem]> progress-failures;
 
     // --- Callbacks to Rust ---
@@ -190,8 +218,12 @@ export component AppWindow inherits Window {
     callback clear-undo-history();
     callback request-start-batch();
     callback confirm-start-batch(bool);
+    callback cancel-running-batch();
+    callback retry-failed-only();
 
     callback add-method(int);
+    callback undo-methods();
+    callback redo-methods();
     callback apply-quick-starter(int);
     callback clear-methods();
     callback toggle-all-methods();
@@ -208,8 +240,15 @@ export component AppWindow inherits Window {
     callback append-method-tag(int, string, string);
     callback clear-method-field(int, string);
     callback open-tag-browser(int, string);
+    callback open-tag-browser-global();
     callback tag-browser-category-changed(int);
-    callback pick-tag-from-browser(string);
+    callback copy-tag-from-browser(string);
+    callback open-csv-dialog();
+    callback csv-import();
+    callback csv-clear();
+    callback csv-options-changed(bool, int);
+    callback csv-apply-overrides();
+    callback csv-export-preview();
     callback open-regex-helper(int);
     callback apply-regex-recipe(string, string);
     callback regex-test-changed(string, string, string);
@@ -224,6 +263,9 @@ export component AppWindow inherits Window {
     callback select-all-rows();
     callback deselect-all-rows();
     callback invert-row-selection();
+    callback apply-batch-select(string, int, bool, bool);
+    callback reverse-list-order();
+    callback shuffle-list-order();
     callback remove-selected-row();
     callback remove-unchanged-rows();
     callback move-selected-up();
@@ -257,6 +299,8 @@ export component AppWindow inherits Window {
                 if root.show-update-dialog && !root.update-downloading { root.show-update-dialog = false; return accept; }
                 if root.show-regex-helper { root.show-regex-helper = false; return accept; }
                 if root.show-preset-manager { root.show-preset-manager = false; return accept; }
+                if root.show-csv-dialog { root.show-csv-dialog = false; return accept; }
+                if root.show-batch-select { root.show-batch-select = false; return accept; }
                 if root.show-tag-browser { root.show-tag-browser = false; return accept; }
                 if root.show-batch-confirm { root.show-batch-confirm = false; return accept; }
                 if root.show-add-folder { root.show-add-folder = false; return accept; }
@@ -278,7 +322,19 @@ export component AppWindow inherits Window {
                     root.open-add-folder();
                     return accept;
                 }
-                if event.text == "z" || event.text == "Z" {
+                if (event.text == "Z" || (event.text == "z" && event.modifiers.shift)) {
+                    if root.can-undo-methods {
+                        root.undo-methods();
+                    }
+                    return accept;
+                }
+                if event.text == "y" || event.text == "Y" {
+                    if root.can-redo-methods {
+                        root.redo-methods();
+                    }
+                    return accept;
+                }
+                if event.text == "z" && !event.modifiers.shift {
                     root.open-undo-dialog();
                     return accept;
                 }
@@ -302,8 +358,9 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if !root.show-settings && !root.show-undo-dialog && !root.show-add-folder
-                && !root.show-tag-browser && !root.show-batch-confirm
-                && !root.show-preset-manager && !root.show-regex-helper && !root.show-manual-rename && !root.show-update-dialog
+                && !root.show-tag-browser && !root.show-batch-confirm && !root.show-csv-dialog
+                && !root.show-batch-select && !root.show-preset-manager && !root.show-regex-helper
+                && !root.show-manual-rename && !root.show-update-dialog
             {
                 if event.text == Key.UpArrow {
                     root.move-selection-delta(-1);
@@ -332,6 +389,7 @@ export component AppWindow inherits Window {
                 conflict-policy: root.conflict-policy;
                 target-dir <=> root.target-dir;
                 undo-count: root.undo-count;
+                csv-row-count: root.csv-row-count;
                 available-update-tag: root.available-update-tag;
                 can-start: root.stat-changed > 0 && root.stat-issues == 0;
                 is-busy: root.is-busy;
@@ -343,6 +401,8 @@ export component AppWindow inherits Window {
                 conflict-policy-changed(v) => { root.conflict-policy = v; root.conflict-policy-changed(v); }
                 browse-target-dir => { root.browse-target-dir(); }
                 target-dir-edited(t) => { root.target-dir-edited(t); }
+                open-tag-browser => { root.open-tag-browser-global(); }
+                open-csv-dialog => { root.open-csv-dialog(); }
                 open-preset-manager => { root.open-preset-manager(); }
                 open-undo-dialog => { root.open-undo-dialog(); }
                 open-settings => { root.open-settings(); }
@@ -358,10 +418,14 @@ export component AppWindow inherits Window {
                     panel-width: root.left-panel-width;
                     methods: root.methods;
                     all-collapsed: root.all-methods-collapsed;
+                    can-undo-methods: root.can-undo-methods;
+                    can-redo-methods: root.can-redo-methods;
                     regex-error-idx: root.regex-error-idx;
                     regex-error-msg: root.regex-error-msg;
 
                     add-method(k) => { root.add-method(k); }
+                    undo-methods => { root.undo-methods(); }
+                    redo-methods => { root.redo-methods(); }
                     apply-quick-starter(s) => { root.apply-quick-starter(s); }
                     clear-methods => { root.clear-methods(); }
                     toggle-all-methods => { root.toggle-all-methods(); }
@@ -426,6 +490,8 @@ export component AppWindow inherits Window {
                     inspector-dir: root.inspector-dir;
                     inspector-meta: root.inspector-meta;
                     inspector-manual: root.inspector-manual;
+                    inspector-diff-orig: root.inspector-diff-orig;
+                    inspector-diff-new: root.inspector-diff-new;
 
                     filter-changed(t) => { root.filter-changed(t); }
                     status-filter-changed(v) => { root.status-filter-changed(v); }
@@ -435,6 +501,9 @@ export component AppWindow inherits Window {
                     select-all => { root.select-all-rows(); }
                     deselect-all => { root.deselect-all-rows(); }
                     invert-selection => { root.invert-row-selection(); }
+                    open-batch-select => { root.show-batch-select = true; }
+                    reverse-list-order => { root.reverse-list-order(); }
+                    shuffle-list-order => { root.shuffle-list-order(); }
                     remove-selected-row => { root.remove-selected-row(); }
                     remove-unchanged-rows => { root.remove-unchanged-rows(); }
                     move-selected-up => { root.move-selected-up(); }
@@ -508,14 +577,16 @@ export component AppWindow inherits Window {
                     }
 
                     if root.status-hint != "" : Text {
+                        horizontal-stretch: 1;
                         text: "· " + root.status-hint;
                         font-family: BaTokens.font-ui;
                         font-size: 11px;
                         color: BaTokens.muted;
                         vertical-alignment: center;
+                        overflow: elide;
                     }
 
-                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    if root.status-hint == "" : Rectangle { horizontal-stretch: 1; background: transparent; }
 
                     if root.toast-text != "" : Rectangle {
                         height: 22px;
@@ -661,10 +732,28 @@ export component AppWindow inherits Window {
         active-cat <=> root.tag-browser-cat;
         close => { root.show-tag-browser = false; }
         category-changed(c) => { root.tag-browser-category-changed(c); }
-        pick-tag(t) => {
-            root.show-tag-browser = false;
-            root.pick-tag-from-browser(t);
+        copy-tag(t) => {
+            root.copy-tag-from-browser(t);
         }
+    }
+
+    if root.show-csv-dialog : CsvDialog {
+        width: 100%;
+        height: 100%;
+        source-name: root.csv-source-name;
+        row-count: root.csv-row-count;
+        col-count: root.csv-col-count;
+        headers-hint: root.csv-headers-hint;
+        preview-rows: root.csv-preview-rows;
+        has-header <=> root.csv-has-header;
+        match-mode <=> root.csv-match-mode;
+        list-file-count: root.stat-total;
+        close => { root.show-csv-dialog = false; }
+        import-csv => { root.csv-import(); }
+        clear-csv => { root.csv-clear(); }
+        options-changed(hdr, mode) => { root.csv-options-changed(hdr, mode); }
+        apply-as-overrides => { root.csv-apply-overrides(); }
+        export-preview-csv => { root.csv-export-preview(); }
     }
 
     if root.show-batch-confirm : BatchConfirmDialog {
@@ -695,6 +784,18 @@ export component AppWindow inherits Window {
         execute-undo => { root.execute-undo(); }
     }
 
+    if root.show-batch-select : BatchSelectDialog {
+        width: 100%;
+        height: 100%;
+        pattern <=> root.batch-select-pattern;
+        match-mode <=> root.batch-select-mode;
+        case-sensitive <=> root.batch-select-case;
+        close => { root.show-batch-select = false; }
+        apply-check(pat, mode, cs, en) => {
+            root.apply-batch-select(pat, mode, cs, en);
+        }
+    }
+
     if root.show-progress : ProgressOverlay {
         width: 100%;
         height: 100%;
@@ -702,12 +803,20 @@ export component AppWindow inherits Window {
         message: root.progress-message;
         progress: root.progress-value;
         done: root.progress-done;
+        can-cancel: root.progress-can-cancel;
+        cancelling: root.progress-cancelling;
         can-quick-undo: root.progress-can-quick-undo;
+        can-retry-failed: root.progress-can-retry-failed;
         failures: root.progress-failures;
         close => { root.show-progress = false; }
+        cancel-batch => { root.cancel-running-batch(); }
         quick-undo => {
             root.show-progress = false;
             root.quick-undo-last-batch();
+        }
+        retry-failed-only => {
+            root.show-progress = false;
+            root.retry-failed-only();
         }
     }
 }

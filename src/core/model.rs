@@ -1,6 +1,7 @@
-//! Compact, memory-efficient data model using directory path interning and SoA preview storage.
+//! Compact, memory-efficient data model using directory path interning and `SoA` preview storage.
 
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,7 @@ pub struct DirPool {
 }
 
 impl DirPool {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -21,7 +23,7 @@ impl DirPool {
         if let Some(&id) = self.index.get(dir) {
             return id;
         }
-        let id = self.dirs.len() as u32;
+        let id = u32::try_from(self.dirs.len()).unwrap_or(u32::MAX);
         let owned = dir.to_path_buf();
         self.dirs.push(owned.clone());
         self.index.insert(owned, id);
@@ -30,17 +32,20 @@ impl DirPool {
 
     /// Resolves a directory ID back to its `&Path`.
     #[inline]
+    #[must_use]
     pub fn get(&self, id: u32) -> Option<&Path> {
         self.dirs.get(id as usize).map(PathBuf::as_path)
     }
 
     /// Returns the number of unique interned directories.
     #[inline]
+    #[must_use]
     pub fn len(&self) -> usize {
         self.dirs.len()
     }
 
     #[inline]
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.dirs.is_empty()
     }
@@ -78,6 +83,7 @@ pub struct FileEntry {
 
 impl FileEntry {
     /// Creates a new `FileEntry` with cached extension offset.
+    #[must_use]
     pub fn new(
         id: u32,
         dir_id: u32,
@@ -110,6 +116,7 @@ impl FileEntry {
     }
 
     #[inline]
+    #[must_use]
     pub fn is_enabled(&self) -> bool {
         (self.flags & FLAG_ENABLED) != 0
     }
@@ -124,41 +131,45 @@ impl FileEntry {
     }
 
     #[inline]
+    #[must_use]
     pub fn is_dir(&self) -> bool {
         (self.flags & FLAG_IS_DIR) != 0
     }
 
     /// Returns the base name (without `.ext`).
     #[inline]
+    #[must_use]
     pub fn stem(&self) -> &str {
         if self.ext_dot == NO_EXT_DOT {
-            &self.name
-        } else {
-            &self.name[..self.ext_dot as usize]
+            return &self.name;
         }
+        self.name
+            .get(..usize::from(self.ext_dot))
+            .unwrap_or(&self.name)
     }
 
     /// Returns the extension without leading `.` (empty string if none).
     #[inline]
+    #[must_use]
     pub fn ext(&self) -> &str {
         if self.ext_dot == NO_EXT_DOT {
-            ""
-        } else {
-            &self.name[(self.ext_dot as usize) + 1..]
+            return "";
         }
+        self.name.get(usize::from(self.ext_dot) + 1..).unwrap_or("")
     }
 
     /// Returns the extension including leading `.` (empty string if none).
     #[inline]
+    #[must_use]
     pub fn ext_with_dot(&self) -> &str {
         if self.ext_dot == NO_EXT_DOT {
-            ""
-        } else {
-            &self.name[self.ext_dot as usize..]
+            return "";
         }
+        self.name.get(usize::from(self.ext_dot)..).unwrap_or("")
     }
 
     /// Reconstructs the full path using the interned `DirPool`.
+    #[must_use]
     pub fn full_path(&self, dirs: &DirPool) -> PathBuf {
         match dirs.get(self.dir_id) {
             Some(dir) => dir.join(&*self.name),
@@ -180,24 +191,35 @@ impl FileEntry {
 /// Computes the byte offset of the extension dot.
 /// Leading dotfiles (e.g. `.gitignore`) and trailing dots have no extension.
 #[inline]
+#[must_use]
 pub fn compute_ext_dot(name: &str) -> u16 {
-    match name.rfind('.') {
-        Some(pos) if pos > 0 && pos + 1 < name.len() && pos < u16::MAX as usize => pos as u16,
-        _ => NO_EXT_DOT,
+    let Some(pos) = name.rfind('.') else {
+        return NO_EXT_DOT;
+    };
+    if pos == 0 || pos + 1 >= name.len() {
+        return NO_EXT_DOT;
     }
+    u16::try_from(pos)
+        .ok()
+        .filter(|&p| p < NO_EXT_DOT)
+        .unwrap_or(NO_EXT_DOT)
 }
 
 /// Splits an arbitrary filename string into `(stem, ext_without_dot)`.
 #[inline]
+#[must_use]
 pub fn split_stem_ext(name: &str, is_dir: bool) -> (&str, &str) {
     if is_dir {
         return (name, "");
     }
     let dot = compute_ext_dot(name);
     if dot == NO_EXT_DOT {
-        (name, "")
-    } else {
-        (&name[..dot as usize], &name[(dot as usize) + 1..])
+        return (name, "");
+    }
+    let idx = usize::from(dot);
+    match (name.get(..idx), name.get(idx + 1..)) {
+        (Some(stem), Some(ext)) => (stem, ext),
+        _ => (name, ""),
     }
 }
 
@@ -216,6 +238,7 @@ pub enum RowStatus {
 
 impl RowStatus {
     #[inline]
+    #[must_use]
     pub fn is_error(self) -> bool {
         matches!(
             self,
@@ -224,11 +247,13 @@ impl RowStatus {
     }
 
     #[inline]
+    #[must_use]
     pub fn is_actionable(self) -> bool {
         matches!(self, Self::Ready | Self::AutoResolved)
     }
 
     /// Static Traditional Chinese label for UI projection (zero heap allocation).
+    #[must_use]
     pub const fn label_zh_tw(self) -> &'static str {
         match self {
             Self::Unchanged => "無變更",
@@ -260,6 +285,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Static Traditional Chinese detail text for UI projection.
+    #[must_use]
     pub const fn label_zh_tw(self) -> &'static str {
         match self {
             Self::None => "",
@@ -275,13 +301,26 @@ impl ErrorCode {
     }
 }
 
-/// Parallel SoA preview entry for one `FileEntry`.
-/// When unchanged, `new_name` is `None` (zero heap allocation).
+/// Optional extended preview attributes (allocated ONLY when Dynamic Output Folder or
+/// Timestamp modification is active, keeping regular 50k previews zero-overhead).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PreviewExtra {
+    /// Per-entry resolved destination directory when Copy/Move target contains tags.
+    pub target_dir: Option<Box<str>>,
+    /// Target modified Unix timestamp in seconds (set by `RenameMethod::Timestamp`).
+    pub new_modified_secs: Option<i64>,
+    /// Target created Unix timestamp in seconds (set by `RenameMethod::Timestamp`).
+    pub new_created_secs: Option<i64>,
+}
+
+/// Parallel `SoA` preview entry for one `FileEntry`.
+/// When unchanged, `new_name` and `extra` are `None` (zero heap allocation).
 #[derive(Debug, Clone)]
 pub struct PreviewResult {
     pub new_name: Option<Box<str>>,
     pub status: RowStatus,
     pub error: ErrorCode,
+    pub extra: Option<Box<PreviewExtra>>,
 }
 
 impl Default for PreviewResult {
@@ -290,7 +329,47 @@ impl Default for PreviewResult {
             new_name: None,
             status: RowStatus::Unchanged,
             error: ErrorCode::None,
+            extra: None,
         }
+    }
+}
+
+impl PreviewResult {
+    /// Returns the dynamically resolved destination directory, if any.
+    #[inline]
+    #[must_use]
+    pub fn target_dir(&self) -> Option<&str> {
+        self.extra.as_deref().and_then(|e| e.target_dir.as_deref())
+    }
+
+    /// Returns the planned new modified timestamp (Unix seconds), if any.
+    #[inline]
+    #[must_use]
+    pub fn new_modified_secs(&self) -> Option<i64> {
+        self.extra.as_deref().and_then(|e| e.new_modified_secs)
+    }
+
+    /// Returns the planned new created timestamp (Unix seconds), if any.
+    #[inline]
+    #[must_use]
+    pub fn new_created_secs(&self) -> Option<i64> {
+        self.extra.as_deref().and_then(|e| e.new_created_secs)
+    }
+
+    /// Returns `true` if this preview includes a timestamp modification.
+    #[inline]
+    #[must_use]
+    pub fn has_timestamp_change(&self) -> bool {
+        self.extra
+            .as_deref()
+            .is_some_and(|e| e.new_modified_secs.is_some() || e.new_created_secs.is_some())
+    }
+
+    /// Returns mutable access to `PreviewExtra`, allocating it lazily if absent.
+    #[inline]
+    pub fn extra_mut(&mut self) -> &mut PreviewExtra {
+        self.extra
+            .get_or_insert_with(|| Box::new(PreviewExtra::default()))
     }
 }
 
@@ -363,57 +442,56 @@ pub struct PreviewStats {
 }
 
 /// Zero-allocation natural sort comparator (`img2.jpg` < `img10.jpg`), case-insensitive on ASCII.
-pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    let (mut i, mut j) = (0usize, 0usize);
+#[must_use]
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let (mut rem_a, mut rem_b) = (a.as_bytes(), b.as_bytes());
 
-    while i < ab.len() && j < bb.len() {
-        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
-            let a_start = i;
-            while i < ab.len() && ab[i].is_ascii_digit() {
-                i += 1;
+    while let (Some(&ca), Some(&cb)) = (rem_a.first(), rem_b.first()) {
+        if ca.is_ascii_digit() && cb.is_ascii_digit() {
+            let (digits_a, rest_a) = split_digit_prefix(rem_a);
+            let (digits_b, rest_b) = split_digit_prefix(rem_b);
+            let ord = cmp_digit_runs(digits_a, digits_b);
+            if ord != Ordering::Equal {
+                return ord;
             }
-            let b_start = j;
-            while j < bb.len() && bb[j].is_ascii_digit() {
-                j += 1;
-            }
-            // Strip leading zeros for numeric magnitude comparison.
-            let a_trim = &ab[a_start..i];
-            let b_trim = &bb[b_start..j];
-            let a_nz = a_trim
-                .iter()
-                .position(|&c| c != b'0')
-                .map(|p| &a_trim[p..])
-                .unwrap_or(&[]);
-            let b_nz = b_trim
-                .iter()
-                .position(|&c| c != b'0')
-                .map(|p| &b_trim[p..])
-                .unwrap_or(&[]);
-
-            match a_nz.len().cmp(&b_nz.len()).then_with(|| a_nz.cmp(b_nz)) {
-                Ordering::Equal => {
-                    // Tie-break on raw digit run length so `01` and `1` stay deterministic.
-                    match a_trim.len().cmp(&b_trim.len()) {
-                        Ordering::Equal => continue,
-                        ord => return ord,
-                    }
-                }
-                ord => return ord,
-            }
-        } else {
-            let ac = ab[i].to_ascii_lowercase();
-            let bc = bb[j].to_ascii_lowercase();
-            match ac.cmp(&bc) {
-                Ordering::Equal => {
-                    i += 1;
-                    j += 1;
-                }
-                ord => return ord,
-            }
+            rem_a = rest_a;
+            rem_b = rest_b;
+            continue;
         }
+
+        let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+        if ord != Ordering::Equal {
+            return ord;
+        }
+        rem_a = &rem_a[1..];
+        rem_b = &rem_b[1..];
     }
-    ab.len().cmp(&bb.len())
+
+    rem_a.len().cmp(&rem_b.len())
+}
+
+fn split_digit_prefix(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let end = bytes
+        .iter()
+        .position(|b| !b.is_ascii_digit())
+        .unwrap_or(bytes.len());
+    bytes.split_at(end)
+}
+
+fn cmp_digit_runs(a: &[u8], b: &[u8]) -> Ordering {
+    let a_nz = strip_leading_zeros(a);
+    let b_nz = strip_leading_zeros(b);
+    a_nz.len()
+        .cmp(&b_nz.len())
+        .then_with(|| a_nz.cmp(b_nz))
+        // Tie-break on raw digit run length so `01` and `1` stay deterministic.
+        .then_with(|| a.len().cmp(&b.len()))
+}
+
+fn strip_leading_zeros(digits: &[u8]) -> &[u8] {
+    digits
+        .iter()
+        .position(|&c| c != b'0')
+        .and_then(|pos| digits.get(pos..))
+        .unwrap_or(&[])
 }

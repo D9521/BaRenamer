@@ -7,9 +7,13 @@ use crate::core::model::{DirPool, FileEntry};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Options controlling how dropped or selected folders are scanned.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "public scan option flags preserved for callers and tests"
+)]
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
     pub recursive: bool,
@@ -46,6 +50,7 @@ pub struct ScannedItem {
 
 impl ScanOptions {
     /// Parses a comma/semicolon-separated extension filter string like `"jpg, png; .webp"`.
+    #[must_use]
     pub fn parse_extensions(raw: &str) -> Vec<String> {
         raw.split([',', ';', ' '])
             .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
@@ -57,10 +62,16 @@ impl ScanOptions {
         if self.extensions.is_empty() {
             return true;
         }
-        let Some(dot) = name.rfind('.') else {
+        // Leading dotfiles (`.gitignore`) and trailing dots have no extension.
+        let Some(dot) = name
+            .rfind('.')
+            .filter(|&pos| pos > 0 && pos + 1 < name.len())
+        else {
             return false;
         };
-        let ext = &name[dot + 1..];
+        let Some(ext) = name.get(dot + 1..) else {
+            return false;
+        };
         self.extensions
             .iter()
             .any(|allowed| ext.eq_ignore_ascii_case(allowed))
@@ -68,7 +79,7 @@ impl ScanOptions {
 }
 
 /// Scans an arbitrary mix of files and folders into `entries` and `dirs`,
-/// skipping paths already present in `existing_keys`. Returns count of newly added items.
+/// skipping paths already present in `entries`. Returns count of newly added items.
 pub fn scan_paths_into(
     inputs: &[PathBuf],
     options: &ScanOptions,
@@ -76,78 +87,40 @@ pub fn scan_paths_into(
     entries: &mut Vec<FileEntry>,
     next_id: &mut u32,
 ) -> usize {
-    // Build deduplication set from existing entries.
-    let mut existing: HashSet<(String, String)> = HashSet::with_capacity(entries.len() + inputs.len());
+    let mut existing: HashSet<(String, String)> =
+        HashSet::with_capacity(entries.len() + inputs.len());
     for entry in entries.iter() {
         if let Some(dir) = dirs.get(entry.dir_id) {
             existing.insert((normalize_dir_key(dir), normalize_name_key(&entry.name)));
         }
     }
 
-    let mut added = 0usize;
-    let mut dir_stack: Vec<PathBuf> = Vec::new();
-
-    for input in inputs {
-        let Ok(meta) = fs::metadata(input) else {
-            continue;
-        };
-        if meta.is_file() {
-            if options.include_files && push_path(input, &meta, false, options, dirs, entries, &mut existing, next_id) {
-                added += 1;
-            }
-        } else if meta.is_dir() {
-            if options.include_dirs
-                && !options.include_files
-                && push_path(input, &meta, true, options, dirs, entries, &mut existing, next_id)
-            {
-                added += 1;
-            } else {
-                dir_stack.push(input.clone());
-            }
-        }
+    let items = scan_paths_incremental(inputs, options, &mut existing);
+    let added = items.len();
+    entries.reserve(added);
+    for item in items {
+        let dir_id = dirs.intern(&item.parent_dir);
+        let id = *next_id;
+        *next_id = next_id.wrapping_add(1);
+        entries.push(FileEntry::new(
+            id,
+            dir_id,
+            item.name,
+            item.is_dir,
+            item.size,
+            item.modified_secs,
+            item.created_secs,
+        ));
     }
-
-    while let Some(folder) = dir_stack.pop() {
-        let Ok(read_dir) = fs::read_dir(&folder) else {
-            continue;
-        };
-        let mut children: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).collect();
-        children.sort();
-        for child in children {
-            let Ok(meta) = fs::symlink_metadata(&child) else {
-                continue;
-            };
-            // Skip symlinks to avoid infinite directory cycles.
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                if options.include_dirs
-                    && push_path(&child, &meta, true, options, dirs, entries, &mut existing, next_id)
-                {
-                    added += 1;
-                }
-                if options.recursive {
-                    dir_stack.push(child);
-                }
-            } else if meta.is_file()
-                && options.include_files
-                && push_path(&child, &meta, false, options, dirs, entries, &mut existing, next_id)
-            {
-                added += 1;
-            }
-        }
-    }
-
     added
 }
 
 /// Incrementally scans `inputs` and returns ONLY newly discovered items not present in `existing`.
 /// Eliminates race conditions and full-list cloning when multiple drops / IPC batches arrive.
-pub fn scan_paths_incremental(
+pub fn scan_paths_incremental<S: std::hash::BuildHasher>(
     inputs: &[PathBuf],
     options: &ScanOptions,
-    existing: &mut HashSet<(String, String)>,
+    existing: &mut HashSet<(String, String), S>,
 ) -> Vec<ScannedItem> {
     let mut out = Vec::new();
     let mut dir_stack: Vec<PathBuf> = Vec::new();
@@ -162,57 +135,72 @@ pub fn scan_paths_incremental(
             {
                 out.push(item);
             }
-        } else if meta.is_dir() {
-            if options.include_dirs && !options.include_files {
-                if let Some(item) = build_scanned_item(input, &meta, true, options, existing) {
-                    out.push(item);
-                }
-            } else {
-                dir_stack.push(input.clone());
+            continue;
+        }
+        if !meta.is_dir() {
+            continue;
+        }
+        if options.include_dirs && !options.include_files {
+            if let Some(item) = build_scanned_item(input, &meta, true, options, existing) {
+                out.push(item);
             }
+        } else {
+            dir_stack.push(input.clone());
         }
     }
 
     while let Some(folder) = dir_stack.pop() {
-        let Ok(read_dir) = fs::read_dir(&folder) else {
-            continue;
-        };
-        let mut children: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).collect();
-        children.sort();
-        for child in children {
-            let Ok(meta) = fs::symlink_metadata(&child) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                if options.include_dirs
-                    && let Some(item) = build_scanned_item(&child, &meta, true, options, existing)
-                {
-                    out.push(item);
-                }
-                if options.recursive && !is_ignored_dir(&child, &meta, options) {
-                    dir_stack.push(child);
-                }
-            } else if meta.is_file()
-                && options.include_files
-                && let Some(item) = build_scanned_item(&child, &meta, false, options, existing)
-            {
-                out.push(item);
-            }
-        }
+        scan_directory_children(&folder, options, existing, &mut out, &mut dir_stack);
     }
 
     out
 }
 
-fn build_scanned_item(
+fn scan_directory_children<S: std::hash::BuildHasher>(
+    folder: &Path,
+    options: &ScanOptions,
+    existing: &mut HashSet<(String, String), S>,
+    out: &mut Vec<ScannedItem>,
+    dir_stack: &mut Vec<PathBuf>,
+) {
+    let Ok(read_dir) = fs::read_dir(folder) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = read_dir.flatten().map(|e| e.path()).collect();
+    children.sort();
+
+    for child in children {
+        let Ok(meta) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        // Skip symlinks to avoid infinite directory cycles.
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if options.include_dirs
+                && let Some(item) = build_scanned_item(&child, &meta, true, options, existing)
+            {
+                out.push(item);
+            }
+            if options.recursive && !is_ignored_dir(&child, &meta, options) {
+                dir_stack.push(child);
+            }
+        } else if meta.is_file()
+            && options.include_files
+            && let Some(item) = build_scanned_item(&child, &meta, false, options, existing)
+        {
+            out.push(item);
+        }
+    }
+}
+
+fn build_scanned_item<S: std::hash::BuildHasher>(
     path: &Path,
     meta: &fs::Metadata,
     is_dir: bool,
     options: &ScanOptions,
-    existing: &mut HashSet<(String, String)>,
+    existing: &mut HashSet<(String, String), S>,
 ) -> Option<ScannedItem> {
     let name_os = path.file_name()?;
     let name = name_os.to_string_lossy();
@@ -233,14 +221,12 @@ fn build_scanned_item(
     let modified_secs = meta
         .modified()
         .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
+        .and_then(system_time_to_unix_secs)
         .unwrap_or(0);
     let created_secs = meta
         .created()
         .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
+        .and_then(system_time_to_unix_secs)
         .unwrap_or(modified_secs);
 
     Some(ScannedItem {
@@ -253,14 +239,16 @@ fn build_scanned_item(
     })
 }
 
+fn system_time_to_unix_secs(time: SystemTime) -> Option<i64> {
+    let dur = time.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(dur.as_secs()).ok()
+}
+
 fn is_ignored_dir(path: &Path, meta: &fs::Metadata, options: &ScanOptions) -> bool {
     if !options.ignore_system_hidden {
         return false;
     }
-    let name = path
-        .file_name()
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
+    let name = path.file_name().map_or_default(|s| s.to_string_lossy());
     is_system_or_hidden(&name, meta)
 }
 
@@ -288,33 +276,4 @@ fn is_system_or_hidden(name: &str, meta: &fs::Metadata) -> bool {
         let _ = meta;
     }
     false
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_path(
-    path: &Path,
-    meta: &fs::Metadata,
-    is_dir: bool,
-    options: &ScanOptions,
-    dirs: &mut DirPool,
-    entries: &mut Vec<FileEntry>,
-    existing: &mut HashSet<(String, String)>,
-    next_id: &mut u32,
-) -> bool {
-    let Some(item) = build_scanned_item(path, meta, is_dir, options, existing) else {
-        return false;
-    };
-    let dir_id = dirs.intern(&item.parent_dir);
-    let id = *next_id;
-    *next_id = next_id.wrapping_add(1);
-    entries.push(FileEntry::new(
-        id,
-        dir_id,
-        item.name,
-        item.is_dir,
-        item.size,
-        item.modified_secs,
-        item.created_secs,
-    ));
-    true
 }

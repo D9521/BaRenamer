@@ -24,26 +24,27 @@ pub struct RegexMatchInspection {
 }
 
 /// Formats a `regex::Error` into a concise single-line user-friendly message.
+#[must_use]
 pub fn format_regex_error_zh(err: &regex::Error) -> String {
     let raw = err.to_string();
     for line in raw.lines().rev() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("error:") {
-            let detail = rest.trim();
-            if detail.contains("repetition operator missing expression") {
-                return "正則語法錯誤：* / + / ? 前面缺少字元（若要匹配全部文字請用 .+ 或 ^.*$，或切到「萬用字元」模式）".to_string();
-            }
-            if detail.contains("unclosed group") {
-                return "正則語法錯誤：括號 ( 尚未閉合".to_string();
-            }
-            if detail.contains("unopened group") {
-                return "正則語法錯誤：出現多餘的右括號 )".to_string();
-            }
-            if detail.contains("unclosed character class") {
-                return "正則語法錯誤：中括號 [ 尚未閉合".to_string();
-            }
-            return format!("正則語法錯誤：{detail}");
+        let Some(rest) = line.trim().strip_prefix("error:") else {
+            continue;
+        };
+        let detail = rest.trim();
+        if detail.contains("repetition operator missing expression") {
+            return "正則語法錯誤：* / + / ? 前面缺少字元（若要匹配全部文字請用 .+ 或 ^.*$，或切到「萬用字元」模式）".to_string();
         }
+        if detail.contains("unclosed group") {
+            return "正則語法錯誤：括號 ( 尚未閉合".to_string();
+        }
+        if detail.contains("unopened group") {
+            return "正則語法錯誤：出現多餘的右括號 )".to_string();
+        }
+        if detail.contains("unclosed character class") {
+            return "正則語法錯誤：中括號 [ 尚未閉合".to_string();
+        }
+        return format!("正則語法錯誤：{detail}");
     }
     let first = raw.lines().next().unwrap_or("無效的正則表達式").trim();
     format!("正則語法錯誤：{first}")
@@ -51,6 +52,7 @@ pub fn format_regex_error_zh(err: &regex::Error) -> String {
 
 /// Converts a Windows-style wildcard pattern (`*` = any chars, `?` = any single char)
 /// into an equivalent regular expression string.
+#[must_use]
 pub fn wildcard_to_regex_pattern(wildcard: &str) -> String {
     let mut out = String::with_capacity(wildcard.len() * 2);
     for ch in wildcard.chars() {
@@ -72,8 +74,8 @@ pub fn wildcard_to_regex_pattern(wildcard: &str) -> String {
 /// - `${1:upper}`, `${1:lower}`, `${1:title}`, `${name:upper}` etc.
 /// - `$$` (literal `$`) and `\\` (literal `\`)
 ///
-/// For `ReplaceOccurrence::All`, skips a trailing zero-length match immediately following a
-/// non-empty match (so `.*` -> `zip` on `"jpg"` yields `"zip"` instead of `"zipzip"`).
+/// Skips a trailing zero-length match immediately following a non-empty match
+/// (so `.*` -> `zip` on `"jpg"` yields `"zip"` for both `All` and `Last`).
 pub fn apply_regex_replace(
     src: &str,
     re: &Regex,
@@ -91,31 +93,27 @@ pub fn apply_regex_replace(
                     prev_was_non_empty = false;
                     continue;
                 }
-                out.push_str(&src[last_end..m.start()]);
+                if let Some(prefix) = src.get(last_end..m.start()) {
+                    out.push_str(prefix);
+                }
                 expand_regex_captures(&caps, replace_with, out);
                 prev_was_non_empty = m.end() > m.start();
                 last_end = m.end();
             }
-            out.push_str(&src[last_end..]);
+            if let Some(tail) = src.get(last_end..) {
+                out.push_str(tail);
+            }
         }
         ReplaceOccurrence::First => {
-            if let Some(caps) = re.captures(src)
-                && let Some(m) = caps.get(0)
-            {
-                out.push_str(&src[..m.start()]);
-                expand_regex_captures(&caps, replace_with, out);
-                out.push_str(&src[m.end()..]);
+            if let Some(caps) = re.captures(src) {
+                write_single_capture_replace(src, &caps, replace_with, out);
             } else {
                 out.push_str(src);
             }
         }
         ReplaceOccurrence::Last => {
-            if let Some(caps) = re.captures_iter(src).last()
-                && let Some(m) = caps.get(0)
-            {
-                out.push_str(&src[..m.start()]);
-                expand_regex_captures(&caps, replace_with, out);
-                out.push_str(&src[m.end()..]);
+            if let Some(caps) = last_effective_capture(re, src) {
+                write_single_capture_replace(src, &caps, replace_with, out);
             } else {
                 out.push_str(src);
             }
@@ -123,80 +121,134 @@ pub fn apply_regex_replace(
     }
 }
 
+fn write_single_capture_replace(
+    src: &str,
+    caps: &Captures<'_>,
+    replace_with: &str,
+    out: &mut String,
+) {
+    let Some(m) = caps.get(0) else {
+        out.push_str(src);
+        return;
+    };
+    if let Some(prefix) = src.get(..m.start()) {
+        out.push_str(prefix);
+    }
+    expand_regex_captures(caps, replace_with, out);
+    if let Some(tail) = src.get(m.end()..) {
+        out.push_str(tail);
+    }
+}
+
+/// Returns the last effective capture, skipping a trailing zero-length match immediately
+/// after a non-empty match (matching `ReplaceOccurrence::All` behavior for patterns like `.*`).
+fn last_effective_capture<'t>(re: &Regex, src: &'t str) -> Option<Captures<'t>> {
+    let mut last_caps = None;
+    let mut last_end = 0usize;
+    let mut prev_was_non_empty = false;
+
+    for caps in re.captures_iter(src) {
+        let Some(m) = caps.get(0) else { continue };
+        if m.start() == m.end() && prev_was_non_empty && m.start() == last_end {
+            prev_was_non_empty = false;
+            continue;
+        }
+        prev_was_non_empty = m.end() > m.start();
+        last_end = m.end();
+        last_caps = Some(caps);
+    }
+    last_caps
+}
+
 /// Expands replacement template tokens against `caps` into `out`.
 pub fn expand_regex_captures(caps: &Captures<'_>, template: &str, out: &mut String) {
-    let bytes = template.as_bytes();
-    let mut i = 0usize;
+    let mut rest = template;
 
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && i + 1 < bytes.len() {
-            let next = bytes[i + 1];
-            if next == b'\\' {
-                out.push('\\');
-                i += 2;
-                continue;
-            }
-            if next.is_ascii_digit() {
-                let group_idx = (next - b'0') as usize;
-                if let Some(m) = caps.get(group_idx) {
-                    out.push_str(m.as_str());
-                }
-                i += 2;
-                continue;
-            }
+    while !rest.is_empty() {
+        if let Some(after_slash) = rest.strip_prefix('\\')
+            && let Some(next_rest) = try_expand_backslash(caps, after_slash, out)
+        {
+            rest = next_rest;
+            continue;
         }
 
-        if b == b'$' && i + 1 < bytes.len() {
-            let next = bytes[i + 1];
-            if next == b'$' {
-                out.push('$');
-                i += 2;
-                continue;
-            }
-            if next == b'{'
-                && let Some(rel_close) = template[i + 2..].find('}')
-            {
-                let spec = &template[i + 2..i + 2 + rel_close];
-                if write_braced_capture(caps, spec, out) {
-                    i = i + 2 + rel_close + 1;
-                    continue;
-                }
-            }
-            if next.is_ascii_digit() {
-                let mut end = i + 1;
-                while end < bytes.len() && bytes[end].is_ascii_digit() {
-                    end += 1;
-                }
-                if let Ok(idx) = template[i + 1..end].parse::<usize>()
-                    && let Some(m) = caps.get(idx)
-                {
-                    out.push_str(m.as_str());
-                }
-                i = end;
-                continue;
-            }
-            if next.is_ascii_alphabetic() || next == b'_' {
-                let mut end = i + 1;
-                while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-                {
-                    end += 1;
-                }
-                let name = &template[i + 1..end];
-                if let Some(m) = caps.name(name) {
-                    out.push_str(m.as_str());
-                }
-                i = end;
-                continue;
-            }
+        if let Some(after_dollar) = rest.strip_prefix('$')
+            && let Some(next_rest) = try_expand_dollar(caps, after_dollar, out)
+        {
+            rest = next_rest;
+            continue;
         }
 
-        // Advance one UTF-8 character safely.
-        let ch = template[i..].chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
         out.push(ch);
-        i += ch.len_utf8();
+        rest = rest.get(ch.len_utf8()..).unwrap_or("");
     }
+}
+
+fn try_expand_backslash<'a>(
+    caps: &Captures<'_>,
+    after_slash: &'a str,
+    out: &mut String,
+) -> Option<&'a str> {
+    let first = *after_slash.as_bytes().first()?;
+    if first == b'\\' {
+        out.push('\\');
+        return after_slash.get(1..);
+    }
+    if first.is_ascii_digit() {
+        let group_idx = usize::from(first - b'0');
+        if let Some(m) = caps.get(group_idx) {
+            out.push_str(m.as_str());
+        }
+        return after_slash.get(1..);
+    }
+    None
+}
+
+fn try_expand_dollar<'a>(
+    caps: &Captures<'_>,
+    after_dollar: &'a str,
+    out: &mut String,
+) -> Option<&'a str> {
+    let first = *after_dollar.as_bytes().first()?;
+    if first == b'$' {
+        out.push('$');
+        return after_dollar.get(1..);
+    }
+    if first == b'{'
+        && let Some(after_brace) = after_dollar.get(1..)
+        && let Some((spec, tail)) = after_brace.split_once('}')
+        && write_braced_capture(caps, spec, out)
+    {
+        return Some(tail);
+    }
+    if first.is_ascii_digit() {
+        let end = after_dollar
+            .bytes()
+            .position(|b| !b.is_ascii_digit())
+            .unwrap_or(after_dollar.len());
+        let (digits, tail) = after_dollar.split_at(end);
+        if let Ok(idx) = digits.parse::<usize>()
+            && let Some(m) = caps.get(idx)
+        {
+            out.push_str(m.as_str());
+        }
+        return Some(tail);
+    }
+    if first.is_ascii_alphabetic() || first == b'_' {
+        let end = after_dollar
+            .bytes()
+            .position(|b| !(b.is_ascii_alphanumeric() || b == b'_'))
+            .unwrap_or(after_dollar.len());
+        let (name, tail) = after_dollar.split_at(end);
+        if let Some(m) = caps.name(name) {
+            out.push_str(m.as_str());
+        }
+        return Some(tail);
+    }
+    None
 }
 
 fn write_braced_capture(caps: &Captures<'_>, spec: &str, out: &mut String) -> bool {
@@ -210,10 +262,7 @@ fn write_braced_capture(caps: &Captures<'_>, spec: &str, out: &mut String) -> bo
 
     let captured = if let Ok(idx) = key.parse::<usize>() {
         caps.get(idx).map(|m| m.as_str())
-    } else if key
-        .bytes()
-        .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-    {
+    } else if key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
         caps.name(key).map(|m| m.as_str())
     } else {
         return false;
@@ -223,19 +272,20 @@ fn write_braced_capture(caps: &Captures<'_>, spec: &str, out: &mut String) -> bo
         return true;
     };
 
+    write_modified_capture(val, modifier, out);
+    true
+}
+
+fn write_modified_capture(val: &str, modifier: Option<&str>, out: &mut String) {
     match modifier {
         Some("upper" | "U" | "up") => {
             for ch in val.chars() {
-                for up in ch.to_uppercase() {
-                    out.push(up);
-                }
+                out.extend(ch.to_uppercase());
             }
         }
         Some("lower" | "L" | "low") => {
             for ch in val.chars() {
-                for lo in ch.to_lowercase() {
-                    out.push(lo);
-                }
+                out.extend(ch.to_lowercase());
             }
         }
         Some("title" | "T") => {
@@ -245,23 +295,21 @@ fn write_braced_capture(caps: &Captures<'_>, spec: &str, out: &mut String) -> bo
                     new_word = true;
                     out.push(ch);
                 } else if new_word {
-                    for up in ch.to_uppercase() {
-                        out.push(up);
-                    }
+                    out.extend(ch.to_uppercase());
                     new_word = false;
                 } else {
-                    for lo in ch.to_lowercase() {
-                        out.push(lo);
-                    }
+                    out.extend(ch.to_lowercase());
                 }
             }
         }
         _ => out.push_str(val),
     }
-    true
 }
 
 /// Evaluates `pattern` and `replace_with` against a sample string for the live Regex Helper tester.
+///
+/// # Errors
+/// Returns a concise Traditional Chinese syntax error message if `pattern` fails to compile.
 pub fn inspect_regex_match(
     pattern: &str,
     replace_with: &str,
@@ -283,37 +331,15 @@ pub fn inspect_regex_match(
         .build()
         .map_err(|e| format_regex_error_zh(&e))?;
 
-    let match_count = re.find_iter(sample).count();
+    let match_count = count_effective_matches(&re, sample);
     let mut result_preview = String::with_capacity(sample.len());
     apply_regex_replace(sample, &re, replace_with, occurrence, &mut result_preview);
 
-    let mut captures = Vec::new();
     let sample_caps = match occurrence {
-        ReplaceOccurrence::Last => re.captures_iter(sample).last(),
-        _ => re.captures(sample),
+        ReplaceOccurrence::Last => last_effective_capture(&re, sample),
+        ReplaceOccurrence::All | ReplaceOccurrence::First => re.captures(sample),
     };
-    if let Some(caps) = sample_caps {
-        let mut names_by_idx = vec![None; re.captures_len()];
-        for (idx, name_opt) in re.capture_names().enumerate() {
-            if idx < names_by_idx.len() {
-                names_by_idx[idx] = name_opt;
-            }
-        }
-        for idx in 0..caps.len() {
-            let val = caps.get(idx).map(|m| m.as_str()).unwrap_or("");
-            let token = if let Some(name) = names_by_idx.get(idx).copied().flatten() {
-                format!("${idx} / ${name}")
-            } else if idx == 0 {
-                "$0（完整匹配）".to_string()
-            } else {
-                format!("${idx}")
-            };
-            captures.push(RegexCaptureItem {
-                token,
-                value: val.to_string(),
-            });
-        }
-    }
+    let captures = sample_caps.map_or_default(|caps| extract_capture_items(&re, &caps));
 
     Ok(RegexMatchInspection {
         matched: match_count > 0,
@@ -321,4 +347,37 @@ pub fn inspect_regex_match(
         result_preview,
         captures,
     })
+}
+
+fn count_effective_matches(re: &Regex, sample: &str) -> usize {
+    let mut count = 0usize;
+    let mut last_end = 0usize;
+    let mut prev_was_non_empty = false;
+    for m in re.find_iter(sample) {
+        if m.start() == m.end() && prev_was_non_empty && m.start() == last_end {
+            prev_was_non_empty = false;
+            continue;
+        }
+        count += 1;
+        prev_was_non_empty = m.end() > m.start();
+        last_end = m.end();
+    }
+    count
+}
+
+fn extract_capture_items(re: &Regex, caps: &Captures<'_>) -> Vec<RegexCaptureItem> {
+    let names_by_idx: Vec<Option<&str>> = re.capture_names().collect();
+    (0..caps.len())
+        .map(|idx| {
+            let value = caps.get(idx).map_or("", |m| m.as_str()).to_string();
+            let token = if let Some(name) = names_by_idx.get(idx).copied().flatten() {
+                format!("${idx} / ${name}")
+            } else if idx == 0 {
+                "$0（完整匹配）".to_string()
+            } else {
+                format!("${idx}")
+            };
+            RegexCaptureItem { token, value }
+        })
+        .collect()
 }

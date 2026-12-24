@@ -33,16 +33,20 @@ pub fn apply_saved_window_geometry<C: ComponentHandle>(app: &C, config: &AppConf
     let saved_max = config.window_maximized;
 
     let _ = window.with_winit_window(|winit_win| {
-        let _ = winit_win.request_inner_size(LogicalSize::new(w as f64, h as f64));
+        if let Some(_applied) =
+            winit_win.request_inner_size(LogicalSize::new(f64::from(w), f64::from(h)))
+        {}
         if let (Some(px), Some(py)) = (saved_x, saved_y) {
             // Clamp to a sane visible range so disconnecting a secondary monitor never hides the window.
             let visible = winit_win.available_monitors().any(|m| {
                 let pos = m.position();
                 let sz = m.size();
-                px >= pos.x - 100
-                    && px <= pos.x + sz.width as i32 - 120
-                    && py >= pos.y - 20
-                    && py <= pos.y + sz.height as i32 - 120
+                let mon_w = i32::try_from(sz.width).unwrap_or(i32::MAX);
+                let mon_h = i32::try_from(sz.height).unwrap_or(i32::MAX);
+                px >= pos.x.saturating_sub(100)
+                    && px <= pos.x.saturating_add(mon_w).saturating_sub(120)
+                    && py >= pos.y.saturating_sub(20)
+                    && py <= pos.y.saturating_add(mon_h).saturating_sub(120)
             });
             if visible {
                 winit_win.set_outer_position(PhysicalPosition::new(px, py));
@@ -76,8 +80,11 @@ pub fn attach_window_hooks<C, FDrop, FGeom, FClose>(
             let maximized = slint_win.is_maximized();
             let scale = slint_win.scale_factor().max(0.5);
             let inner = slint_win.size();
-            let logical_w = inner.width as f32 / scale;
-            let logical_h = inner.height as f32 / scale;
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "window pixel dimensions are well within exact f32 mantissa range"
+            )]
+            let (logical_w, logical_h) = (inner.width as f32 / scale, inner.height as f32 / scale);
             let pos = slint_win.position();
             on_geometry(WindowGeometry {
                 width: logical_w,

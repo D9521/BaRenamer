@@ -8,6 +8,7 @@ export component TopToolbar inherits Rectangle {
     in property <int> conflict-policy: 0;  // 0=Fail, 1=AppendNumber, 2=Ignore
     in-out property <string> target-dir: "";
     in property <int> undo-count: 0;
+    in property <int> csv-row-count: 0;
     in property <string> available-update-tag: "";
     in property <bool> can-start: false;
     in property <bool> is-busy: false;
@@ -19,6 +20,8 @@ export component TopToolbar inherits Rectangle {
     callback conflict-policy-changed(int);
     callback browse-target-dir();
     callback target-dir-edited(string);
+    callback open-tag-browser();
+    callback open-csv-dialog();
     callback open-preset-manager();
     callback open-undo-dialog();
     callback open-settings();
@@ -98,14 +101,31 @@ export component TopToolbar inherits Rectangle {
                     enabled: !root.is-busy;
                     clicked => { root.open-preset-manager(); }
                 }
+                BaFlatButton {
+                    text: root.csv-row-count > 0 ? ("CSV (" + root.csv-row-count + ")") : "CSV";
+                    variant: root.csv-row-count > 0 ? 2 : 0;
+                    height: 30px;
+                    font-size: 12px;
+                    enabled: !root.is-busy;
+                    clicked => { root.open-csv-dialog(); }
+                }
+                BaFlatButton {
+                    text: "標籤";
+                    variant: 0;
+                    height: 30px;
+                    font-size: 12px;
+                    enabled: !root.is-busy;
+                    clicked => { root.open-tag-browser(); }
+                }
 
                 Rectangle { width: 1px; horizontal-stretch: 0; background: BaTokens.line; }
 
                 BaFlatButton {
-                    text: root.undo-count > 0 ? ("撤銷 (" + root.undo-count + ")") : "撤銷";
+                    text: root.undo-count > 0 ? ("批次撤銷 (" + root.undo-count + ")") : "批次撤銷";
                     variant: 0;
                     height: 30px;
                     font-size: 12px;
+                    pad-x: 8px;
                     enabled: !root.is-busy;
                     clicked => { root.open-undo-dialog(); }
                 }
@@ -185,9 +205,15 @@ export component TopToolbar inherits Rectangle {
                 if root.batch-mode != 0 : BaInput {
                     horizontal-stretch: 1;
                     text <=> root.target-dir;
-                    placeholder: "選擇複製或移動的目標資料夾…";
+                    placeholder: "目標資料夾（支援動態歸檔標籤，如 D:\\Photos\\<Img Year>）…";
                     mono: true;
                     edited(t) => { root.target-dir-edited(t); }
+                }
+                if root.batch-mode != 0 : BaFlatButton {
+                    text: "標籤";
+                    variant: 0;
+                    height: 28px;
+                    clicked => { root.open-tag-browser(); }
                 }
                 if root.batch-mode != 0 : BaFlatButton {
                     text: "瀏覽…";

@@ -1,10 +1,11 @@
 //! JSON preset serialization, deserialization, and built-in named preset library.
 
+use crate::core::collision::{is_illegal_filename_char, is_windows_reserved_name};
 use crate::core::error::CoreError;
 use crate::core::pipeline::MethodNode;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const PRESET_SCHEMA_VERSION: u32 = 1;
 
@@ -17,6 +18,7 @@ pub struct PresetFile {
 }
 
 impl PresetFile {
+    #[must_use]
     pub fn new(name: impl Into<String>, methods: Vec<MethodNode>) -> Self {
         Self {
             version: PRESET_SCHEMA_VERSION,
@@ -36,6 +38,9 @@ pub struct SavedPresetInfo {
 }
 
 /// Saves a preset pipeline as pretty-printed JSON.
+///
+/// # Errors
+/// Returns `CoreError::Io` or `CoreError::Json` if directory creation, serialization, or writing fails.
 pub fn save_preset(path: &Path, preset: &PresetFile) -> Result<(), CoreError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -47,6 +52,9 @@ pub fn save_preset(path: &Path, preset: &PresetFile) -> Result<(), CoreError> {
 }
 
 /// Loads and validates a preset pipeline from JSON.
+///
+/// # Errors
+/// Returns `CoreError` if reading, JSON deserialization, or schema version validation fails.
 pub fn load_preset(path: &Path) -> Result<PresetFile, CoreError> {
     let raw = fs::read_to_string(path).map_err(|e| CoreError::io(path, e))?;
     let preset: PresetFile = serde_json::from_str(&raw)?;
@@ -56,12 +64,14 @@ pub fn load_preset(path: &Path) -> Result<PresetFile, CoreError> {
     Ok(preset)
 }
 
-/// Sanitizes a preset name into a safe filename stem (preventing path traversal and illegal chars).
+/// Sanitizes a preset name into a safe filename stem (preventing path traversal,
+/// illegal characters, and Windows reserved device names).
+#[must_use]
 pub fn preset_filename_for(name: &str) -> String {
     let trimmed = name.trim();
-    let mut safe = String::with_capacity(trimmed.len() + 5);
+    let mut safe = String::with_capacity(trimmed.len() + 6);
     for ch in trimmed.chars() {
-        if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control() {
+        if is_illegal_filename_char(ch) {
             safe.push('_');
         } else {
             safe.push(ch);
@@ -69,13 +79,18 @@ pub fn preset_filename_for(name: &str) -> String {
     }
     let cleaned = safe.trim_matches(['.', ' ']);
     if cleaned.is_empty() {
-        "preset.json".to_string()
-    } else {
-        format!("{cleaned}.json")
+        return "preset.json".to_string();
     }
+    if is_windows_reserved_name(cleaned) {
+        return format!("_{cleaned}.json");
+    }
+    format!("{cleaned}.json")
 }
 
 /// Saves a named preset into `presets_dir`, returning its full file path.
+///
+/// # Errors
+/// Returns `CoreError` if the preset cannot be serialized or written to disk.
 pub fn save_named_preset(
     presets_dir: &Path,
     name: &str,
@@ -93,6 +108,7 @@ pub fn save_named_preset(
 }
 
 /// Lists all valid `.json` presets in `presets_dir`, sorted alphabetically by name.
+#[must_use]
 pub fn list_saved_presets(presets_dir: &Path) -> Vec<SavedPresetInfo> {
     if !presets_dir.is_dir() {
         return Vec::new();
@@ -106,29 +122,41 @@ pub fn list_saved_presets(presets_dir: &Path) -> Vec<SavedPresetInfo> {
         if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(preset) = load_preset(&path) {
-            let summary = preset
-                .methods
-                .iter()
-                .take(3)
-                .map(|m| m.method.summary_zh_tw())
-                .collect::<Vec<_>>()
-                .join(" → ");
-            items.push(SavedPresetInfo {
-                name: preset.name,
-                method_count: preset.methods.len(),
-                summary,
-                path,
-            });
-        }
+        let Ok(preset) = load_preset(&path) else {
+            continue;
+        };
+        let summary = preset
+            .methods
+            .iter()
+            .take(3)
+            .map(|m| m.method.summary_zh_tw())
+            .collect::<Vec<_>>()
+            .join(" → ");
+        items.push(SavedPresetInfo {
+            name: preset.name,
+            method_count: preset.methods.len(),
+            summary,
+            path,
+        });
     }
-    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items.sort_by_key(|a| a.name.to_lowercase());
     items
 }
 
 /// Deletes a saved preset file inside `presets_dir` (guarded against escaping `presets_dir`).
+///
+/// # Errors
+/// Returns `CoreError::Io` if `path` is outside `presets_dir` or filesystem deletion fails.
 pub fn delete_saved_preset(presets_dir: &Path, path: &Path) -> Result<(), CoreError> {
-    if path.parent() != Some(presets_dir) {
+    let is_direct_child = path
+        .file_name()
+        .filter(|name| {
+            let mut comps = Path::new(name).components();
+            matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+        })
+        .is_some_and(|name| presets_dir.join(name) == path);
+
+    if !is_direct_child {
         return Err(CoreError::io(
             path,
             std::io::Error::new(std::io::ErrorKind::PermissionDenied, "無效的預設檔路徑"),

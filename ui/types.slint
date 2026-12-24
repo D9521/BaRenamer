@@ -38,6 +38,16 @@ export struct RegexCaptureRow {
     value: string,
 }
 
+export struct DiffSpanItem {
+    kind: int, // 0=Equal, 1=Removed, 2=Added
+    text: string,
+}
+
+export struct CsvPreviewRow {
+    line-no: int,
+    summary: string,
+}
+
 export struct MethodCardData {
     id: int,
     kind: int,
@@ -54,8 +64,14 @@ export struct MethodCardData {
     num-d: string,
     flag-a: bool,
     flag-b: bool,
+    flag-c: bool,
+    flag-d: bool,
+    flag-e: bool,
     mode-idx: int,
-    match-mode: int, // 0=Plain, 1=Wildcard (* ?), 2=Regex
+    match-mode: int, // 0=Plain, 1=Wildcard (* ?), 2=Regex (or TimestampTarget for kind=12)
+    cond-target: int, // 0=Always, 1=Contains, 2=NotContains, 3=Regex, 4=Ext, 5=FilesOnly, 6=DirsOnly
+    cond-value: string,
+    cond-case: bool,
 }
 
 export struct UndoBatchItem {
@@ -80,7 +96,7 @@ export struct FailureItem {
 }
 
 export struct TagCatalogItem {
-    category: int,  // 0=Name/Seq, 1=Date/Time, 2=EXIF, 3=Audio
+    category: int,  // 0=Name/Seq, 1=Date/Time, 2=EXIF, 3=Audio, 4=Hash/Rand/CSV
     syntax: string,
     title: string,
     example: string,

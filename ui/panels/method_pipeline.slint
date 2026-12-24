@@ -7,12 +7,14 @@ import { BaTokens } from "../tokens.slint";
 import { MethodCardData } from "../types.slint";
 import {
     BaCheckbox,
+    BaChevronIcon,
     BaFlatButton,
     BaInput,
     BaMiniButton,
     BaMultilineInput,
     BaSectionBadge,
     BaSegment3,
+    BaSegment4,
     BaTagChip,
 } from "../components.slint";
 
@@ -21,6 +23,7 @@ component MethodCard inherits Rectangle {
     in property <int> idx;
     in property <int> total-count;
     in property <string> error-text: "";
+    in-out property <bool> cond-expanded: false;
 
     callback toggle-enabled(int, bool);
     callback toggle-collapsed(int);
@@ -65,7 +68,7 @@ component MethodCard inherits Rectangle {
 
             // --- Card Header (balanced spacing, readable title, compact action buttons) ---
             HorizontalLayout {
-                spacing: 4px;
+                spacing: 3px;
                 alignment: stretch;
 
                 BaCheckbox {
@@ -85,29 +88,29 @@ component MethodCard inherits Rectangle {
                 }
 
                 BaMiniButton {
-                    width: 22px;
+                    width: 21px;
                     icon-kind: 4; // up
                     enabled: root.idx > 0;
                     clicked => { root.move-up(root.idx); }
                 }
                 BaMiniButton {
-                    width: 22px;
+                    width: 21px;
                     icon-kind: 1; // down
                     enabled: root.idx + 1 < root.total-count;
                     clicked => { root.move-down(root.idx); }
                 }
                 BaMiniButton {
-                    width: 22px;
+                    width: 21px;
                     text: "複";
                     clicked => { root.duplicate-card(root.idx); }
                 }
                 BaMiniButton {
-                    width: 22px;
+                    width: 21px;
                     text: root.card.collapsed ? "展" : "收";
                     clicked => { root.toggle-collapsed(root.idx); }
                 }
                 BaMiniButton {
-                    width: 22px;
+                    width: 21px;
                     icon-kind: 3; // X
                     clicked => { root.remove-card(root.idx); }
                 }
@@ -172,12 +175,16 @@ component MethodCard inherits Rectangle {
                         alignment: start;
                         BaTagChip { text: "<Name>"; clicked => { root.append-tag(root.idx, "text_a", "<Name>"); } }
                         BaTagChip { text: "<Inc Nr:1:1:3>"; clicked => { root.append-tag(root.idx, "text_a", "<Inc Nr:1:1:3>"); } }
-                        BaTagChip { text: "<DirName:1>"; clicked => { root.append-tag(root.idx, "text_a", "<DirName:1>"); } }
                     }
                     HorizontalLayout {
                         spacing: 4px;
                         alignment: start;
+                        BaTagChip { text: "<DirName:1>"; clicked => { root.append-tag(root.idx, "text_a", "<DirName:1>"); } }
                         BaTagChip { text: "<Year>-<Month>-<Day>"; clicked => { root.append-tag(root.idx, "text_a", "<Year>-<Month>-<Day>"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
                         BaTagChip { text: "<Img Year><Img Month><Img Day>"; clicked => { root.append-tag(root.idx, "text_a", "<Img Year><Img Month><Img Day>"); } }
                     }
                 }
@@ -236,14 +243,21 @@ component MethodCard inherits Rectangle {
                             clicked => { root.open-regex-helper(root.idx); }
                         }
                     }
-                    if root.card.match-mode == 2 : HorizontalLayout {
+                    if root.card.match-mode == 2 : VerticalLayout {
                         spacing: 4px;
-                        alignment: start;
-                        BaTagChip { text: "(\\d+)"; clicked => { root.append-tag(root.idx, "text_a", "(\\d+)"); } }
-                        BaTagChip { text: "(.+?)"; clicked => { root.append-tag(root.idx, "text_a", "(.+?)"); } }
-                        BaTagChip { text: "$1"; clicked => { root.append-tag(root.idx, "text_b", "$1"); } }
-                        BaTagChip { text: "$2"; clicked => { root.append-tag(root.idx, "text_b", "$2"); } }
-                        BaTagChip { text: "${1:upper}"; clicked => { root.append-tag(root.idx, "text_b", "${1:upper}"); } }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            BaTagChip { text: "(\\d+)"; clicked => { root.append-tag(root.idx, "text_a", "(\\d+)"); } }
+                            BaTagChip { text: "(.+?)"; clicked => { root.append-tag(root.idx, "text_a", "(.+?)"); } }
+                            BaTagChip { text: "$1"; clicked => { root.append-tag(root.idx, "text_b", "$1"); } }
+                            BaTagChip { text: "$2"; clicked => { root.append-tag(root.idx, "text_b", "$2"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            BaTagChip { text: "${1:upper}"; clicked => { root.append-tag(root.idx, "text_b", "${1:upper}"); } }
+                        }
                     }
                     BaSegment3 {
                         opt0: "全部";
@@ -353,8 +367,12 @@ component MethodCard inherits Rectangle {
                         spacing: 4px;
                         alignment: start;
                         BaTagChip { text: "<Inc Nr:1:1:3>"; clicked => { root.append-tag(root.idx, "text_a", "<Inc Nr:1:1:3>"); } }
-                        BaTagChip { text: "<Year><Month><Day>"; clicked => { root.append-tag(root.idx, "text_a", "<Year><Month><Day>"); } }
                         BaTagChip { text: "<DirName:1>"; clicked => { root.append-tag(root.idx, "text_a", "<DirName:1>"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        BaTagChip { text: "<Year><Month><Day>"; clicked => { root.append-tag(root.idx, "text_a", "<Year><Month><Day>"); } }
                     }
                     BaSegment3 {
                         opt0: "開頭(前綴)";
@@ -363,24 +381,27 @@ component MethodCard inherits Rectangle {
                         selected: root.card.mode-idx;
                         changed(v) => { root.edit-int(root.idx, "mode_idx", v); }
                     }
-                    if root.card.mode-idx == 2 : HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Text {
-                            text: root.card.flag-a ? "倒數第幾字前：" : "第幾個字之後：";
-                            font-size: 11px;
-                            color: BaTokens.muted;
-                            vertical-alignment: center;
-                            font-family: BaTokens.font-ui;
-                        }
-                        BaInput {
-                            width: 64px;
-                            text: root.card.num-a;
-                            mono: true;
-                            edited(t) => { root.edit-text(root.idx, "num_a", t); }
+                    if root.card.mode-idx == 2 : VerticalLayout {
+                        spacing: 5px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text {
+                                text: root.card.flag-a ? "倒數第幾字前：" : "第幾個字之後：";
+                                font-size: 11px;
+                                color: BaTokens.muted;
+                                vertical-alignment: center;
+                                font-family: BaTokens.font-ui;
+                            }
+                            BaInput {
+                                width: 64px;
+                                text: root.card.num-a;
+                                mono: true;
+                                edited(t) => { root.edit-text(root.idx, "num_a", t); }
+                            }
                         }
                         BaCheckbox {
-                            label: "從尾端倒數";
+                            label: "從尾端倒數計算位置";
                             checked: root.card.flag-a;
                             toggled(v) => { root.edit-flag(root.idx, "flag_a", v); }
                         }
@@ -542,9 +563,115 @@ component MethodCard inherits Rectangle {
                     }
                 }
 
-                // Common ApplyTo scope selector (clean divider + full width)
-                Rectangle { height: 1px; background: #EAF1F6; }
-                HorizontalLayout {
+                // Kind 11: Clean / Normalize
+                if root.card.kind == 11 : VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        BaCheckbox {
+                            label: "全形→半形";
+                            checked: root.card.flag-a;
+                            toggled(v) => { root.edit-flag(root.idx, "flag_a", v); }
+                        }
+                        BaCheckbox {
+                            label: "壓縮連續空白";
+                            checked: root.card.flag-d;
+                            toggled(v) => { root.edit-flag(root.idx, "flag_d", v); }
+                        }
+                    }
+                    BaCheckbox {
+                        label: "拉丁字母去重音 (é→e)";
+                        checked: root.card.flag-b;
+                        toggled(v) => { root.edit-flag(root.idx, "flag_b", v); }
+                    }
+                    BaCheckbox {
+                        label: "清除控制／零寬不可見字元";
+                        checked: root.card.flag-c;
+                        toggled(v) => { root.edit-flag(root.idx, "flag_c", v); }
+                    }
+                    BaCheckbox {
+                        label: "移除空括號 () [] 【】";
+                        checked: root.card.flag-e;
+                        toggled(v) => { root.edit-flag(root.idx, "flag_e", v); }
+                    }
+                }
+
+                // Kind 12: Timestamp Modification
+                if root.card.kind == 12 : VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "目標：";
+                            font-family: BaTokens.font-ui;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: BaTokens.muted;
+                            vertical-alignment: center;
+                        }
+                        BaSegment3 {
+                            horizontal-stretch: 1;
+                            height: 26px;
+                            opt0: "修改時間";
+                            opt1: "建立時間";
+                            opt2: "建立+修改";
+                            selected: root.card.match-mode;
+                            changed(v) => { root.edit-int(root.idx, "match_mode", v); }
+                        }
+                    }
+                    BaSegment4 {
+                        height: 26px;
+                        font-size: 10.5px;
+                        opt0: "相對偏移";
+                        opt1: "指定時間";
+                        opt2: "EXIF拍攝";
+                        opt3: "檔名日期";
+                        selected: root.card.mode-idx;
+                        changed(v) => { root.edit-int(root.idx, "mode_idx", v); }
+                    }
+                    if root.card.mode-idx == 0 : VerticalLayout {
+                        spacing: 5px;
+                        BaInput {
+                            text: root.card.text-a;
+                            placeholder: "如 +8h、-30m、+1d 2h 或秒數";
+                            mono: true;
+                            edited(t) => { root.edit-text(root.idx, "text_a", t); }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+                            BaTagChip { text: "+1h"; clicked => { root.edit-text(root.idx, "text_a", "+1h"); } }
+                            BaTagChip { text: "-1h"; clicked => { root.edit-text(root.idx, "text_a", "-1h"); } }
+                            BaTagChip { text: "+8h"; clicked => { root.edit-text(root.idx, "text_a", "+8h"); } }
+                            BaTagChip { text: "-8h"; clicked => { root.edit-text(root.idx, "text_a", "-8h"); } }
+                        }
+                    }
+                    if root.card.mode-idx == 1 : BaInput {
+                        text: root.card.text-a;
+                        placeholder: "YYYY-MM-DD HH:MM:SS（如 2025-08-14 15:30:00）";
+                        mono: true;
+                        edited(t) => { root.edit-text(root.idx, "text_a", t); }
+                    }
+                    if root.card.mode-idx == 2 : Text {
+                        text: "自動讀取相片 EXIF 拍攝時間並回寫至檔案時間戳（無 EXIF 時自動略過）。";
+                        font-family: BaTokens.font-ui;
+                        font-size: 10.5px;
+                        color: BaTokens.muted;
+                        wrap: word-wrap;
+                    }
+                    if root.card.mode-idx == 3 : Text {
+                        text: "自動解析檔名內日期（如 20250814_153000、2025-08-14）並回寫時間戳。";
+                        font-family: BaTokens.font-ui;
+                        font-size: 10.5px;
+                        color: BaTokens.muted;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // Common ApplyTo scope selector (hidden for Timestamp method)
+                if root.card.kind != 12 : Rectangle { height: 1px; background: #EAF1F6; }
+                if root.card.kind != 12 : HorizontalLayout {
                     spacing: 8px;
                     Text {
                         text: "範圍：";
@@ -564,6 +691,101 @@ component MethodCard inherits Rectangle {
                         changed(v) => { root.edit-int(root.idx, "apply_to", v); }
                     }
                 }
+
+                // Per-Method Condition Guard (ARen 4 style, compact unless active/expanded)
+                Rectangle { height: 1px; background: #EAF1F6; }
+                VerticalLayout {
+                    spacing: 5px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "條件：";
+                            font-family: BaTokens.font-ui;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: BaTokens.muted;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 24px;
+                            border-radius: 3px;
+                            border-width: 1px;
+                            border-color: root.card.cond-target != 0 ? BaTokens.navy : BaTokens.line;
+                            background: root.card.cond-target != 0
+                                ? #E0F5FE
+                                : (cond-ta.has-hover ? BaTokens.btn-pale : BaTokens.zebra-bg);
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.card.cond-target == 0 ? "無條件（全部套用）"
+                                        : root.card.cond-target == 1 ? ("檔名包含：" + root.card.cond-value)
+                                        : root.card.cond-target == 2 ? ("檔名不含：" + root.card.cond-value)
+                                        : root.card.cond-target == 3 ? ("正則符合：" + root.card.cond-value)
+                                        : root.card.cond-target == 4 ? ("副檔名：" + root.card.cond-value)
+                                        : root.card.cond-target == 5 ? "僅限檔案"
+                                        : "僅限資料夾";
+                                    font-family: BaTokens.font-ui;
+                                    font-size: 11px;
+                                    font-weight: root.card.cond-target != 0 ? 700 : 500;
+                                    color: root.card.cond-target != 0 ? BaTokens.navy : BaTokens.muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Rectangle {
+                                    width: 10px;
+                                    BaChevronIcon {
+                                        y: (parent.height - self.height) / 2;
+                                        dir: (root.cond-expanded || root.card.cond-target != 0) ? 2 : 0;
+                                        icon-color: root.card.cond-target != 0 ? BaTokens.navy : BaTokens.muted;
+                                    }
+                                }
+                            }
+                            cond-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.cond-expanded = !root.cond-expanded; }
+                            }
+                        }
+                    }
+
+                    if root.cond-expanded || root.card.cond-target != 0 : VerticalLayout {
+                        spacing: 5px;
+                        BaSegment4 {
+                            height: 24px;
+                            opt0: "無條件";
+                            opt1: "檔名含";
+                            opt2: "不含";
+                            opt3: "正則";
+                            selected: root.card.cond-target <= 3 ? root.card.cond-target : -1;
+                            changed(v) => { root.edit-int(root.idx, "cond_target", v); }
+                        }
+                        BaSegment3 {
+                            height: 24px;
+                            opt0: "副檔名";
+                            opt1: "僅檔案";
+                            opt2: "僅資料夾";
+                            selected: root.card.cond-target >= 4 ? (root.card.cond-target - 4) : -1;
+                            changed(v) => { root.edit-int(root.idx, "cond_target", v + 4); }
+                        }
+                        if root.card.cond-target >= 1 && root.card.cond-target <= 4 : HorizontalLayout {
+                            spacing: 6px;
+                            BaInput {
+                                horizontal-stretch: 1;
+                                text: root.card.cond-value;
+                                placeholder: root.card.cond-target == 4 ? "jpg, png, raw" : "輸入條件比對文字…";
+                                mono: root.card.cond-target == 3 || root.card.cond-target == 4;
+                                edited(t) => { root.edit-text(root.idx, "cond_value", t); }
+                            }
+                            if root.card.cond-target != 4 : BaCheckbox {
+                                label: "區分";
+                                checked: root.card.cond-case;
+                                toggled(v) => { root.edit-flag(root.idx, "cond_case", v); }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -575,9 +797,13 @@ export component MethodPipelinePanel inherits Rectangle {
     in property <int> regex-error-idx: -1;
     in property <string> regex-error-msg: "";
     in property <bool> all-collapsed: false;
+    in property <bool> can-undo-methods: false;
+    in property <bool> can-redo-methods: false;
     in-out property <bool> add-menu-open: false;
 
     callback add-method(int);
+    callback undo-methods();
+    callback redo-methods();
     callback apply-quick-starter(int);
     callback clear-methods();
     callback toggle-all-methods();
@@ -606,46 +832,83 @@ export component MethodPipelinePanel inherits Rectangle {
         padding-right: 4px;
         spacing: 8px;
 
-        // Section Header + Add / Toggle All / Clear buttons
+        // Section Header: Badge + Add Rule Button (cleanly fits even at 260px min-width)
         HorizontalLayout {
-            spacing: 4px;
+            spacing: 6px;
             alignment: stretch;
 
             BaSectionBadge {
-                text: "規則 (" + root.methods.length + ")";
-                width: 82px;
+                text: "規則管線 (" + root.methods.length + ")";
+                width: 112px;
             }
 
             Rectangle { horizontal-stretch: 1; background: transparent; }
 
-            if root.methods.length > 0 : BaFlatButton {
-                text: root.all-collapsed ? "全展" : "全摺";
-                variant: 0;
-                height: 26px;
-                font-size: 11px;
-                clicked => { root.toggle-collapse-all(); }
-            }
-            if root.methods.length > 0 : BaFlatButton {
-                text: "全啟/停";
-                variant: 0;
-                height: 26px;
-                font-size: 11px;
-                clicked => { root.toggle-all-methods(); }
-            }
-            if root.methods.length > 0 : BaFlatButton {
-                text: "清空";
-                variant: 0;
-                height: 26px;
-                font-size: 11px;
-                clicked => { root.clear-methods(); }
-            }
-
             BaFlatButton {
-                text: root.add-menu-open ? "收合" : "+ 新增";
+                text: root.add-menu-open ? "收合清單" : "+ 新增規則";
                 variant: 2;
                 height: 26px;
                 font-size: 11.5px;
+                pad-x: 8px;
                 clicked => { root.add-menu-open = !root.add-menu-open; }
+            }
+        }
+
+        // Dedicated Pipeline Edit History Row (clearly separated from top-bar Disk Batch Undo)
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton {
+                horizontal-stretch: 1;
+                icon-kind: 1;
+                text: "復原規則";
+                variant: 0;
+                height: 25px;
+                font-size: 11px;
+                pad-x: 6px;
+                enabled: root.can-undo-methods;
+                clicked => { root.undo-methods(); }
+            }
+            BaFlatButton {
+                horizontal-stretch: 1;
+                icon-kind: 2;
+                text: "重做規則";
+                variant: 0;
+                height: 25px;
+                font-size: 11px;
+                pad-x: 6px;
+                enabled: root.can-redo-methods;
+                clicked => { root.redo-methods(); }
+            }
+        }
+
+        // Secondary compact bulk-method bar when methods exist
+        if root.methods.length > 0 : HorizontalLayout {
+            spacing: 4px;
+            BaFlatButton {
+                horizontal-stretch: 1;
+                text: root.all-collapsed ? "全部展開" : "全部摺疊";
+                variant: 0;
+                height: 24px;
+                font-size: 11px;
+                pad-x: 6px;
+                clicked => { root.toggle-collapse-all(); }
+            }
+            BaFlatButton {
+                horizontal-stretch: 1;
+                text: "全啟 / 全停";
+                variant: 0;
+                height: 24px;
+                font-size: 11px;
+                pad-x: 6px;
+                clicked => { root.toggle-all-methods(); }
+            }
+            BaFlatButton {
+                text: "清空規則";
+                variant: 0;
+                height: 24px;
+                font-size: 11px;
+                pad-x: 6px;
+                clicked => { root.clear-methods(); }
             }
         }
 
@@ -693,7 +956,12 @@ export component MethodPipelinePanel inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 5px;
-                    BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "11. 自訂清單（貼上每行新名）"; clicked => { root.add-menu-open = false; root.add-method(10); } }
+                    BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "11. 自訂清單"; clicked => { root.add-menu-open = false; root.add-method(10); } }
+                    BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "12. 字元清理"; clicked => { root.add-menu-open = false; root.add-method(11); } }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "13. 修改時間戳（EXIF／偏移）"; clicked => { root.add-menu-open = false; root.add-method(12); } }
                 }
             }
         }
@@ -734,7 +1002,7 @@ export component MethodPipelinePanel inherits Rectangle {
                     BaFlatButton { horizontal-stretch: 1; height: 30px; font-size: 11.5px; variant: 1; text: "副檔名轉小寫"; clicked => { root.apply-quick-starter(5); } }
                 }
                 Text {
-                    text: "或點右上角「+ 新增」自由組合 11 種規則";
+                    text: "或點右上角「+ 新增規則」自由組合 13 種規則";
                     font-family: BaTokens.font-ui;
                     font-size: 11px;
                     color: BaTokens.muted;

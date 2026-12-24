@@ -22,7 +22,7 @@ fn make_fixture(names: &[&str]) -> (DirPool, Vec<FileEntry>) {
         .enumerate()
         .map(|(i, &name)| {
             FileEntry::new(
-                i as u32,
+                u32::try_from(i).unwrap(),
                 dir_id,
                 name,
                 false,
@@ -35,15 +35,11 @@ fn make_fixture(names: &[&str]) -> (DirPool, Vec<FileEntry>) {
     (dirs, entries)
 }
 
-fn run_methods(
-    dirs: &DirPool,
-    entries: &[FileEntry],
-    methods: Vec<RenameMethod>,
-) -> Vec<String> {
+fn run_methods(dirs: &DirPool, entries: &[FileEntry], methods: Vec<RenameMethod>) -> Vec<String> {
     let nodes: Vec<MethodNode> = methods
         .into_iter()
         .enumerate()
-        .map(|(i, m)| MethodNode::new(i as u32, m))
+        .map(|(i, m)| MethodNode::new(u32::try_from(i).unwrap(), m))
         .collect();
     let compiled = CompiledPipeline::compile(&nodes).expect("pipeline compiles");
     let mut cache = MetadataCache::new();
@@ -53,7 +49,7 @@ fn run_methods(
     entries
         .iter()
         .zip(results)
-        .map(|(e, r)| r.new_name.map(String::from).unwrap_or_else(|| e.name.to_string()))
+        .map(|(e, r)| r.new_name.map_or_else(|| e.name.to_string(), String::from))
         .collect()
 }
 
@@ -63,9 +59,33 @@ fn test_method_1_new_name_and_tags() {
     let dir_a = dirs.intern(Path::new(r"C:\Archive\Alpha"));
     let dir_b = dirs.intern(Path::new(r"C:\Archive\Beta"));
     let entries = vec![
-        FileEntry::new(0, dir_a, "hello_world_01.jpg", false, 100, 1_721_395_200, 1_704_153_600),
-        FileEntry::new(1, dir_a, "foo_bar_02.png", false, 200, 1_721_395_200, 1_704_153_600),
-        FileEntry::new(2, dir_b, "gamma_delta.txt", false, 300, 1_721_395_200, 1_704_153_600),
+        FileEntry::new(
+            0,
+            dir_a,
+            "hello_world_01.jpg",
+            false,
+            100,
+            1_721_395_200,
+            1_704_153_600,
+        ),
+        FileEntry::new(
+            1,
+            dir_a,
+            "foo_bar_02.png",
+            false,
+            200,
+            1_721_395_200,
+            1_704_153_600,
+        ),
+        FileEntry::new(
+            2,
+            dir_b,
+            "gamma_delta.txt",
+            false,
+            300,
+            1_721_395_200,
+            1_704_153_600,
+        ),
     ];
 
     let out = run_methods(
@@ -181,7 +201,7 @@ fn test_method_3_remove_forward_backwards_and_cjk() {
     assert_eq!(out_fwd[0], "旅遊照片01.jpg");
     assert_eq!(out_fwd[1], "cdef.txt");
 
-    let out_bwd = run_methods(
+    let out_backward = run_methods(
         &dirs,
         &entries,
         vec![RenameMethod::Remove {
@@ -191,8 +211,8 @@ fn test_method_3_remove_forward_backwards_and_cjk() {
             apply_to: ApplyTo::Name,
         }],
     );
-    assert_eq!(out_bwd[0], "台北旅遊照片.jpg");
-    assert_eq!(out_bwd[1], "abcd.txt");
+    assert_eq!(out_backward[0], "台北旅遊照片.jpg");
+    assert_eq!(out_backward[1], "abcd.txt");
 }
 
 #[test]
@@ -358,7 +378,7 @@ fn test_method_10_list_replace_and_chaining() {
                     },
                     ReplacePair {
                         find: "_Copy".into(),
-                        replace_with: "".into(),
+                        replace_with: String::new(),
                     },
                 ],
                 case_sensitive: false,
@@ -389,7 +409,13 @@ fn test_invalid_regex_returns_error_without_panic() {
         },
     )];
     let err = CompiledPipeline::compile(&nodes).err().expect("must error");
-    assert!(matches!(err, CoreError::InvalidRegex { method_index: 0, .. }));
+    assert!(matches!(
+        err,
+        CoreError::InvalidRegex {
+            method_index: 0,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -426,9 +452,12 @@ fn build_minimal_exif_jpeg() -> Vec<u8> {
 
     // IFD0 at offset 8: 3 entries -> 2 + 3*12 + 4 = 42 bytes -> ends at 50
     let ifd0_end = 8u32 + 2 + 3 * 12 + 4;
+    let make_len = u32::try_from(make_bytes.len()).unwrap();
+    let model_len = u32::try_from(model_bytes.len()).unwrap();
+    let dt_len = u32::try_from(dt_bytes.len()).unwrap();
     let make_off = ifd0_end;
-    let model_off = make_off + make_bytes.len() as u32;
-    let exif_ifd_off = model_off + model_bytes.len() as u32;
+    let model_off = make_off + make_len;
+    let exif_ifd_off = model_off + model_len;
     // ExifIFD: 1 entry -> 2 + 12 + 4 = 18 bytes
     let dt_off = exif_ifd_off + 18;
 
@@ -436,12 +465,12 @@ fn build_minimal_exif_jpeg() -> Vec<u8> {
     // Tag 0x010F Make (ASCII=2)
     tiff.extend_from_slice(&0x010Fu16.to_le_bytes());
     tiff.extend_from_slice(&2u16.to_le_bytes());
-    tiff.extend_from_slice(&(make_bytes.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&make_len.to_le_bytes());
     tiff.extend_from_slice(&make_off.to_le_bytes());
     // Tag 0x0110 Model (ASCII=2)
     tiff.extend_from_slice(&0x0110u16.to_le_bytes());
     tiff.extend_from_slice(&2u16.to_le_bytes());
-    tiff.extend_from_slice(&(model_bytes.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&model_len.to_le_bytes());
     tiff.extend_from_slice(&model_off.to_le_bytes());
     // Tag 0x8769 ExifIFDPointer (LONG=4)
     tiff.extend_from_slice(&0x8769u16.to_le_bytes());
@@ -451,27 +480,27 @@ fn build_minimal_exif_jpeg() -> Vec<u8> {
     // Next IFD offset = 0
     tiff.extend_from_slice(&0u32.to_le_bytes());
 
-    assert_eq!(tiff.len() as u32, make_off);
+    assert_eq!(u32::try_from(tiff.len()).unwrap(), make_off);
     tiff.extend_from_slice(make_bytes);
-    assert_eq!(tiff.len() as u32, model_off);
+    assert_eq!(u32::try_from(tiff.len()).unwrap(), model_off);
     tiff.extend_from_slice(model_bytes);
-    assert_eq!(tiff.len() as u32, exif_ifd_off);
+    assert_eq!(u32::try_from(tiff.len()).unwrap(), exif_ifd_off);
 
     // ExifIFD: 1 entry (DateTimeOriginal 0x9003)
     tiff.extend_from_slice(&1u16.to_le_bytes());
     tiff.extend_from_slice(&0x9003u16.to_le_bytes());
     tiff.extend_from_slice(&2u16.to_le_bytes());
-    tiff.extend_from_slice(&(dt_bytes.len() as u32).to_le_bytes());
+    tiff.extend_from_slice(&dt_len.to_le_bytes());
     tiff.extend_from_slice(&dt_off.to_le_bytes());
     tiff.extend_from_slice(&0u32.to_le_bytes());
 
-    assert_eq!(tiff.len() as u32, dt_off);
+    assert_eq!(u32::try_from(tiff.len()).unwrap(), dt_off);
     tiff.extend_from_slice(dt_bytes);
 
     let mut jpeg = Vec::new();
     jpeg.extend_from_slice(&[0xFF, 0xD8]); // SOI
     jpeg.extend_from_slice(&[0xFF, 0xE1]); // APP1
-    let payload_len = (2 + 6 + tiff.len()) as u16;
+    let payload_len = u16::try_from(2 + 6 + tiff.len()).unwrap();
     jpeg.extend_from_slice(&payload_len.to_be_bytes());
     jpeg.extend_from_slice(b"Exif\0\0");
     jpeg.extend_from_slice(&tiff);
@@ -504,8 +533,16 @@ fn test_lazy_exif_is_never_read_unless_tag_requested_and_caches_reads() {
     plain_compiled
         .evaluate_batch(&entries, &dirs, &mut cache, None)
         .unwrap();
-    assert_eq!(cache.exif_disk_reads(), 0, "EXIF must NOT be read lazily without <Img> tags");
-    assert_eq!(cache.audio_disk_reads(), 0, "Audio must NOT be read lazily without <Audio> tags");
+    assert_eq!(
+        cache.exif_disk_reads(),
+        0,
+        "EXIF must NOT be read lazily without <Img> tags"
+    );
+    assert_eq!(
+        cache.audio_disk_reads(),
+        0,
+        "Audio must NOT be read lazily without <Audio> tags"
+    );
 
     // 2. Evaluate a pipeline with <Img ...> tags -> reads EXIF once & extracts exact fields!
     let exif_nodes = vec![MethodNode::new(
@@ -575,8 +612,14 @@ fn test_windows_context_menu_spec_builder() {
     assert_eq!(specs.len(), 3);
     assert_eq!(specs[0].key_path, r"Software\Classes\*\shell\BaRenamer");
     assert_eq!(specs[0].command, "\"C:\\Tools\\BaRenamer.exe\" \"%1\"");
-    assert_eq!(specs[1].key_path, r"Software\Classes\Directory\shell\BaRenamer");
-    assert_eq!(specs[2].key_path, r"Software\Classes\Directory\Background\shell\BaRenamer");
+    assert_eq!(
+        specs[1].key_path,
+        r"Software\Classes\Directory\shell\BaRenamer"
+    );
+    assert_eq!(
+        specs[2].key_path,
+        r"Software\Classes\Directory\Background\shell\BaRenamer"
+    );
     assert_eq!(specs[2].command, "\"C:\\Tools\\BaRenamer.exe\" \"%V\"");
     assert_eq!(specs[0].multi_select_model, "Document");
     assert_eq!(specs[1].multi_select_model, "Document");

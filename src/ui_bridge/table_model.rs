@@ -3,21 +3,25 @@
 //! Upgraded with natural sort (`img2 < img10`), quick status filtering, row selection,
 //! single-row deletion/reordering, and full untruncated row inspection.
 
-use crate::AppWindow;
-use crate::PreviewRowData;
-use chrono::{Local, TimeZone};
+use crate::{AppWindow, DiffSpanItem, PreviewRowData};
+use barenamer::core::diff::{DiffKind, diff_filenames};
+use barenamer::core::list_ops::{
+    PatternMatchMode, batch_check_by_pattern, entry_in_path_keys, normalize_path_keys,
+    reverse_order, shuffle_order, time_shuffle_seed,
+};
 use barenamer::core::model::{
     DirPool, FileEntry, PreviewResult, RowStatus, SortColumn, SortDirection, StatusFilter,
     natural_cmp,
 };
-use slint::{Model, ModelNotify, ModelTracker, SharedString};
+use chrono::{Local, TimeZone};
+use slint::{Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use std::any::Any;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Backing compact store shared between the UI controller and `PreviewTableModel`.
 pub struct TableStore {
@@ -56,62 +60,16 @@ impl TableStore {
     /// Recomputes `visible_indices` based on filter text, quick status filter, and sort settings.
     pub fn rebuild_view_indices(&mut self) {
         self.visible_indices.clear();
-        let has_filter = !self.filter_lower.is_empty();
-        let ext_filters: Vec<&str> = if has_filter
-            && self.filter_lower.starts_with('.')
-            && !self.filter_lower.contains(' ')
-            && !self.filter_lower.contains('\\')
-            && !self.filter_lower.contains('/')
-        {
-            self.filter_lower
-                .split(',')
-                .map(|s| s.trim().trim_start_matches('.'))
-                .filter(|s| !s.is_empty())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let ext_filters = parse_extension_filter(&self.filter_lower);
 
         for (i, entry) in self.entries.iter().enumerate() {
             let prev = self.previews.get(i);
-            let status = prev.map(|p| p.status).unwrap_or(RowStatus::Unchanged);
-
-            match self.status_filter {
-                StatusFilter::All => {}
-                StatusFilter::ChangedOnly => {
-                    if !matches!(status, RowStatus::Ready | RowStatus::AutoResolved) {
-                        continue;
-                    }
-                }
-                StatusFilter::IssuesOnly => {
-                    if !status.is_error() {
-                        continue;
-                    }
-                }
+            if !self.matches_filters(entry, prev, &ext_filters) {
+                continue;
             }
-
-            if !ext_filters.is_empty() {
-                if entry.is_dir() {
-                    continue;
-                }
-                let entry_ext = entry.ext().to_lowercase();
-                if !ext_filters.iter().any(|e| *e == entry_ext) {
-                    continue;
-                }
-            } else if has_filter {
-                let name_hit = entry.name.to_lowercase().contains(&self.filter_lower);
-                let new_hit = prev
-                    .and_then(|p| p.new_name.as_deref())
-                    .is_some_and(|n| n.to_lowercase().contains(&self.filter_lower));
-                let dir_hit = self
-                    .dirs
-                    .get(entry.dir_id)
-                    .is_some_and(|d| d.to_string_lossy().to_lowercase().contains(&self.filter_lower));
-                if !name_hit && !new_hit && !dir_hit {
-                    continue;
-                }
+            if let Ok(idx_u32) = u32::try_from(i) {
+                self.visible_indices.push(idx_u32);
             }
-            self.visible_indices.push(i as u32);
         }
 
         if self.sort_col != SortColumn::OriginalOrder {
@@ -123,55 +81,63 @@ impl TableStore {
             let natural = self.natural_sort;
 
             self.visible_indices.sort_unstable_by(|&a_idx, &b_idx| {
-                let a = &entries[a_idx as usize];
-                let b = &entries[b_idx as usize];
-                let ord = match col {
-                    SortColumn::OriginalOrder => a_idx.cmp(&b_idx),
-                    SortColumn::Name => cmp_names(&a.name, &b.name, natural),
-                    SortColumn::NewName => {
-                        let an = previews
-                            .get(a_idx as usize)
-                            .and_then(|p| p.new_name.as_deref())
-                            .unwrap_or(&a.name);
-                        let bn = previews
-                            .get(b_idx as usize)
-                            .and_then(|p| p.new_name.as_deref())
-                            .unwrap_or(&b.name);
-                        cmp_names(an, bn, natural)
-                    }
-                    SortColumn::Modified => a.modified_secs.cmp(&b.modified_secs),
-                    SortColumn::Size => a.size.cmp(&b.size),
-                    SortColumn::Directory => {
-                        let ad = dirs.get(a.dir_id).map(|p| p.to_string_lossy());
-                        let bd = dirs.get(b.dir_id).map(|p| p.to_string_lossy());
-                        match (ad.as_deref(), bd.as_deref()) {
-                            (Some(x), Some(y)) => cmp_names(x, y, natural),
-                            _ => Ordering::Equal,
-                        }
-                    }
-                    SortColumn::Status => {
-                        let as_code = previews
-                            .get(a_idx as usize)
-                            .map(|p| p.status as u8)
-                            .unwrap_or(0);
-                        let bs_code = previews
-                            .get(b_idx as usize)
-                            .map(|p| p.status as u8)
-                            .unwrap_or(0);
-                        as_code.cmp(&bs_code)
-                    }
-                };
+                let ord = compare_entry_indices(
+                    a_idx as usize,
+                    b_idx as usize,
+                    entries,
+                    previews,
+                    dirs,
+                    col,
+                    natural,
+                );
                 if asc { ord } else { ord.reverse() }
             });
         }
     }
 
+    fn matches_filters(
+        &self,
+        entry: &FileEntry,
+        prev: Option<&PreviewResult>,
+        ext_filters: &[&str],
+    ) -> bool {
+        let status = prev.map_or(RowStatus::Unchanged, |p| p.status);
+        match self.status_filter {
+            StatusFilter::ChangedOnly if !status.is_actionable() => return false,
+            StatusFilter::IssuesOnly if !status.is_error() => return false,
+            StatusFilter::All | StatusFilter::ChangedOnly | StatusFilter::IssuesOnly => {}
+        }
+
+        if !ext_filters.is_empty() {
+            return !entry.is_dir()
+                && ext_filters
+                    .iter()
+                    .any(|ext| entry.ext().eq_ignore_ascii_case(ext));
+        }
+
+        if self.filter_lower.is_empty() {
+            return true;
+        }
+        let name_hit = entry.name.to_lowercase().contains(&self.filter_lower);
+        let new_hit = prev
+            .and_then(|p| p.new_name.as_deref())
+            .is_some_and(|n| n.to_lowercase().contains(&self.filter_lower));
+        let dir_hit = self.dirs.get(entry.dir_id).is_some_and(|d| {
+            d.to_string_lossy()
+                .to_lowercase()
+                .contains(&self.filter_lower)
+        });
+        name_hit || new_hit || dir_hit
+    }
+
     /// Returns the visual row index corresponding to `selected_entry_id`, if currently visible.
     pub fn selected_visual_row(&self) -> Option<usize> {
         let sel_id = self.selected_entry_id?;
-        self.visible_indices
-            .iter()
-            .position(|&idx| self.entries.get(idx as usize).is_some_and(|e| e.id == sel_id))
+        self.visible_indices.iter().position(|&idx| {
+            self.entries
+                .get(idx as usize)
+                .is_some_and(|e| e.id == sel_id)
+        })
     }
 
     /// Selects the entry at `visual_row`.
@@ -188,7 +154,13 @@ impl TableStore {
         let Some(vis) = self.selected_visual_row() else {
             return false;
         };
-        let entry_idx = self.visible_indices[vis] as usize;
+        let Some(&raw_idx) = self.visible_indices.get(vis) else {
+            return false;
+        };
+        let entry_idx = raw_idx as usize;
+        if entry_idx >= self.entries.len() {
+            return false;
+        }
         let removed_entry = self.entries.remove(entry_idx);
         self.manual_overrides.remove(&removed_entry.id);
         if entry_idx < self.previews.len() {
@@ -205,83 +177,58 @@ impl TableStore {
         true
     }
 
-    /// Removes all ENABLED entries whose preview status is `Unchanged` (preserves disabled/unchecked rows!).
+    /// Removes all ENABLED entries whose preview status is `Unchanged` (preserves disabled rows).
     /// Returns count removed.
     pub fn remove_unchanged(&mut self) -> usize {
-        let before = self.entries.len();
-        let mut keep_entries = Vec::with_capacity(before);
-        let mut keep_previews = Vec::with_capacity(before);
-        for (i, entry) in self.entries.drain(..).enumerate() {
-            let prev = self.previews.get(i).cloned().unwrap_or_default();
-            let should_remove = entry.is_enabled() && prev.status == RowStatus::Unchanged;
-            if !should_remove {
-                keep_entries.push(entry);
-                keep_previews.push(prev);
-            } else {
-                self.manual_overrides.remove(&entry.id);
-            }
-        }
-        self.entries = keep_entries;
-        self.previews = keep_previews;
-        let removed = before - self.entries.len();
-        self.rebuild_view_indices();
-        if self.selected_visual_row().is_none() {
-            self.selected_entry_id = None;
-        }
-        removed
+        self.retain_entries(|entry, prev| {
+            !(entry.is_enabled() && prev.status == RowStatus::Unchanged)
+        })
     }
 
     /// Moves the currently selected item up (`delta = -1`) or down (`delta = 1`) in manual order.
-    /// If the table is currently sorted visually (e.g. by NewName/Status) without active filters,
-    /// materializes the current visual order first so the row moves by exactly 1 visual row!
+    /// If the table is currently sorted visually without active filters, materializes the current
+    /// visual order first so the row moves by exactly 1 visual row.
     pub fn move_selected(&mut self, delta: isize) -> bool {
         let Some(vis) = self.selected_visual_row() else {
             return false;
         };
-        let target_vis = vis as isize + delta;
-        if target_vis < 0 || target_vis >= self.visible_indices.len() as isize {
+        let Some(target_vis) = vis.checked_add_signed(delta) else {
+            return false;
+        };
+        if target_vis >= self.visible_indices.len() {
             return false;
         }
-        let target_vis = target_vis as usize;
 
         if self.sort_col != SortColumn::OriginalOrder
             && self.visible_indices.len() == self.entries.len()
         {
             let order: Vec<usize> = self.visible_indices.iter().map(|&i| i as usize).collect();
-            let old_entries = std::mem::take(&mut self.entries);
-            let old_previews = std::mem::take(&mut self.previews);
-            let mut opt_e: Vec<Option<FileEntry>> = old_entries.into_iter().map(Some).collect();
-            let mut opt_p: Vec<Option<PreviewResult>> =
-                old_previews.into_iter().map(Some).collect();
-            self.entries = Vec::with_capacity(order.len());
-            self.previews = Vec::with_capacity(order.len());
-            for idx in order {
-                if let Some(e) = opt_e[idx].take() {
-                    self.entries.push(e);
-                }
-                if idx < opt_p.len()
-                    && let Some(p) = opt_p[idx].take()
-                {
-                    self.previews.push(p);
-                }
-            }
-            self.entries.swap(vis, target_vis);
-            if vis < self.previews.len() && target_vis < self.previews.len() {
-                self.previews.swap(vis, target_vis);
-            }
+            self.reorder_by_permutation(&order);
+            self.swap_entry_pair(vis, target_vis);
         } else {
-            let a_idx = self.visible_indices[vis] as usize;
-            let b_idx = self.visible_indices[target_vis] as usize;
-            if a_idx >= self.entries.len() || b_idx >= self.entries.len() {
+            let (Some(&a_raw), Some(&b_raw)) = (
+                self.visible_indices.get(vis),
+                self.visible_indices.get(target_vis),
+            ) else {
                 return false;
-            }
-            self.entries.swap(a_idx, b_idx);
-            if a_idx < self.previews.len() && b_idx < self.previews.len() {
-                self.previews.swap(a_idx, b_idx);
+            };
+            if !self.swap_entry_pair(a_raw as usize, b_raw as usize) {
+                return false;
             }
         }
         self.sort_col = SortColumn::OriginalOrder;
         self.rebuild_view_indices();
+        true
+    }
+
+    fn swap_entry_pair(&mut self, a: usize, b: usize) -> bool {
+        if a >= self.entries.len() || b >= self.entries.len() {
+            return false;
+        }
+        self.entries.swap(a, b);
+        if a < self.previews.len() && b < self.previews.len() {
+            self.previews.swap(a, b);
+        }
         true
     }
 
@@ -304,12 +251,15 @@ impl TableStore {
             .and_then(|p| p.new_name.as_deref())
             .unwrap_or(&entry.name)
             .to_string();
-        let dir = self
+        let orig_dir = self
             .dirs
             .get(entry.dir_id)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let meta = if entry.is_dir() {
+            .map_or_default(|p| p.to_string_lossy().into_owned());
+        let dir = prev.and_then(PreviewResult::target_dir).map_or_else(
+            || orig_dir.clone(),
+            |dyn_dir| format!("{orig_dir}  →  {dyn_dir}"),
+        );
+        let mut meta = if entry.is_dir() {
             format!("資料夾 · 修改 {}", format_timestamp(entry.modified_secs))
         } else {
             format!(
@@ -318,6 +268,14 @@ impl TableStore {
                 format_timestamp(entry.modified_secs)
             )
         };
+        if let Some(new_m) = prev.and_then(PreviewResult::new_modified_secs) {
+            meta.push_str(" → ");
+            meta.push_str(&format_timestamp(new_m));
+        }
+        if let Some(new_c) = prev.and_then(PreviewResult::new_created_secs) {
+            meta.push_str(" · 建立→");
+            meta.push_str(&format_timestamp(new_c));
+        }
         Some((orig, new, dir, meta))
     }
 
@@ -335,8 +293,7 @@ impl TableStore {
     }
 
     /// Reorders `entries` (and `previews` in lockstep) when sorting by intrinsic columns
-    /// (`Name`, `Modified`, `Size`, `Directory`) so `<Inc Nr>` numbering matches visual sort order!
-    /// Returns `true` if `entries` order actually changed (caller should re-trigger preview).
+    /// (`Name`, `Modified`, `Size`, `Directory`) so `<Inc Nr>` numbering matches visual sort order.
     pub fn apply_sort_to_entries(&mut self) -> bool {
         if !matches!(
             self.sort_col,
@@ -348,47 +305,44 @@ impl TableStore {
         let col = self.sort_col;
         let asc = self.sort_dir == SortDirection::Asc;
         let natural = self.natural_sort;
-        let dirs = &self.dirs;
         let mut order: Vec<usize> = (0..self.entries.len()).collect();
         order.sort_by(|&ai, &bi| {
-            let a = &self.entries[ai];
-            let b = &self.entries[bi];
-            let ord = match col {
-                SortColumn::Name => cmp_names(&a.name, &b.name, natural),
-                SortColumn::Modified => a.modified_secs.cmp(&b.modified_secs),
-                SortColumn::Size => a.size.cmp(&b.size),
-                SortColumn::Directory => {
-                    let ad = dirs.get(a.dir_id).map(|p| p.to_string_lossy());
-                    let bd = dirs.get(b.dir_id).map(|p| p.to_string_lossy());
-                    match (ad.as_deref(), bd.as_deref()) {
-                        (Some(x), Some(y)) => cmp_names(x, y, natural),
-                        _ => Ordering::Equal,
-                    }
-                }
-                _ => Ordering::Equal,
-            };
+            let ord = compare_entry_indices(
+                ai,
+                bi,
+                &self.entries,
+                &self.previews,
+                &self.dirs,
+                col,
+                natural,
+            );
             if asc { ord } else { ord.reverse() }
         });
 
-        let old_entries = std::mem::take(&mut self.entries);
-        let old_previews = std::mem::take(&mut self.previews);
-        let mut opt_entries: Vec<Option<FileEntry>> = old_entries.into_iter().map(Some).collect();
-        let mut opt_previews: Vec<Option<PreviewResult>> =
-            old_previews.into_iter().map(Some).collect();
+        self.reorder_by_permutation(&order);
+        true
+    }
+
+    fn reorder_by_permutation(&mut self, order: &[usize]) {
+        let mut opt_entries: Vec<Option<FileEntry>> = std::mem::take(&mut self.entries)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut opt_previews: Vec<Option<PreviewResult>> = std::mem::take(&mut self.previews)
+            .into_iter()
+            .map(Some)
+            .collect();
 
         self.entries = Vec::with_capacity(order.len());
         self.previews = Vec::with_capacity(order.len());
-        for idx in order {
-            if let Some(e) = opt_entries[idx].take() {
-                self.entries.push(e);
+        for &idx in order {
+            if let Some(entry) = opt_entries.get_mut(idx).and_then(Option::take) {
+                self.entries.push(entry);
             }
-            if idx < opt_previews.len()
-                && let Some(p) = opt_previews[idx].take()
-            {
-                self.previews.push(p);
+            if let Some(prev) = opt_previews.get_mut(idx).and_then(Option::take) {
+                self.previews.push(prev);
             }
         }
-        true
     }
 
     /// Moves visual row selection by `delta` (`-1` = up, `+1` = down). Returns `(old_vis, new_vis)`.
@@ -396,19 +350,13 @@ impl TableStore {
         if self.visible_indices.is_empty() {
             return None;
         }
+        let max_vis = self.visible_indices.len() - 1;
         let prev = self.selected_visual_row();
         let next = match prev {
-            Some(cur) => {
-                let target = cur as isize + delta;
-                target.clamp(0, (self.visible_indices.len() - 1) as isize) as usize
-            }
-            None => {
-                if delta < 0 {
-                    self.visible_indices.len() - 1
-                } else {
-                    0
-                }
-            }
+            Some(cur) if delta < 0 => cur.saturating_sub(delta.unsigned_abs()),
+            Some(cur) => cur.saturating_add(delta.unsigned_abs()).min(max_vis),
+            None if delta < 0 => max_vis,
+            None => 0,
         };
         self.select_visual_row(next);
         Some((prev, next))
@@ -427,22 +375,75 @@ impl TableStore {
 
     /// Keeps only entries matching lowercase `ext` (removing all others). Returns removed count.
     pub fn keep_only_extension(&mut self, ext_lower: &str) -> usize {
-        self.retain_by_extension(ext_lower, true)
+        self.retain_entries(|entry, _| {
+            !entry.is_dir() && entry.ext().eq_ignore_ascii_case(ext_lower)
+        })
     }
 
     /// Removes all entries matching lowercase `ext`. Returns removed count.
     pub fn exclude_extension(&mut self, ext_lower: &str) -> usize {
-        self.retain_by_extension(ext_lower, false)
+        self.retain_entries(|entry, _| {
+            entry.is_dir() || !entry.ext().eq_ignore_ascii_case(ext_lower)
+        })
     }
 
-    fn retain_by_extension(&mut self, ext_lower: &str, keep_matching: bool) -> usize {
+    /// Enables or disables entries matching `pattern` (Plain/Wildcard/Regex).
+    pub fn batch_check_pattern(
+        &mut self,
+        pattern: &str,
+        mode: i32,
+        case_sensitive: bool,
+        enable: bool,
+    ) -> Result<usize, String> {
+        batch_check_by_pattern(
+            &mut self.entries,
+            pattern,
+            PatternMatchMode::from_int(mode),
+            case_sensitive,
+            enable,
+        )
+    }
+
+    /// Reverses the underlying entry list order and resets sort to `OriginalOrder`.
+    pub fn reverse_entries(&mut self) {
+        reverse_order(&mut self.entries, &mut self.previews);
+        self.sort_col = SortColumn::OriginalOrder;
+        self.rebuild_view_indices();
+    }
+
+    /// Randomly shuffles the underlying entry list order and resets sort to `OriginalOrder`.
+    pub fn shuffle_entries(&mut self) {
+        shuffle_order(&mut self.entries, &mut self.previews, time_shuffle_seed());
+        self.sort_col = SortColumn::OriginalOrder;
+        self.rebuild_view_indices();
+    }
+
+    /// Retains ONLY entries whose full path matches one of `failed_src_paths`. Returns remaining count.
+    pub fn keep_only_failed_paths(&mut self, failed_src_paths: &[PathBuf]) -> usize {
+        let keys = normalize_path_keys(failed_src_paths.iter().map(PathBuf::as_path));
+        let dirs = self.dirs.clone();
+        self.filter_lower.clear();
+        self.status_filter = StatusFilter::All;
+        let _ = self.retain_entries(|entry, _| entry_in_path_keys(entry, &dirs, &keys));
+        for entry in &mut self.entries {
+            entry.set_enabled(true);
+        }
+        self.entries.len()
+    }
+
+    fn retain_entries<F>(&mut self, mut keep: F) -> usize
+    where
+        F: FnMut(&FileEntry, &PreviewResult) -> bool,
+    {
         let before = self.entries.len();
+        let old_entries = std::mem::take(&mut self.entries);
+        let old_previews = std::mem::take(&mut self.previews);
         let mut keep_entries = Vec::with_capacity(before);
         let mut keep_previews = Vec::with_capacity(before);
-        for (i, entry) in self.entries.drain(..).enumerate() {
-            let matches = !entry.is_dir() && entry.ext().eq_ignore_ascii_case(ext_lower);
-            let prev = self.previews.get(i).cloned().unwrap_or_default();
-            if matches == keep_matching {
+
+        for (i, entry) in old_entries.into_iter().enumerate() {
+            let prev = old_previews.get(i).cloned().unwrap_or_default();
+            if keep(&entry, &prev) {
                 keep_entries.push(entry);
                 keep_previews.push(prev);
             } else {
@@ -480,38 +481,34 @@ impl TableStore {
     /// Returns `(updated_count, removed_missing_count)`.
     pub fn refresh_from_disk(&mut self) -> (usize, usize) {
         let before = self.entries.len();
+        let old_entries = std::mem::take(&mut self.entries);
+        let old_previews = std::mem::take(&mut self.previews);
         let mut keep_entries = Vec::with_capacity(before);
         let mut keep_previews = Vec::with_capacity(before);
-        let mut updated = 0usize;
 
-        for (i, mut entry) in self.entries.drain(..).enumerate() {
+        for (i, mut entry) in old_entries.into_iter().enumerate() {
             let full = entry.full_path(&self.dirs);
-            let prev = self.previews.get(i).cloned().unwrap_or_default();
-            match std::fs::metadata(&full) {
-                Ok(meta) => {
-                    entry.size = if meta.is_dir() { 0 } else { meta.len() };
-                    entry.modified_secs = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(entry.modified_secs);
-                    entry.created_secs = meta
-                        .created()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(entry.created_secs);
-                    keep_entries.push(entry);
-                    keep_previews.push(prev);
-                    updated += 1;
-                }
-                Err(_) => {
-                    self.manual_overrides.remove(&entry.id);
-                }
+            let prev = old_previews.get(i).cloned().unwrap_or_default();
+            if let Ok(meta) = std::fs::metadata(&full) {
+                entry.size = if meta.is_dir() { 0 } else { meta.len() };
+                entry.modified_secs = meta
+                    .modified()
+                    .ok()
+                    .and_then(system_time_to_unix_secs)
+                    .unwrap_or(entry.modified_secs);
+                entry.created_secs = meta
+                    .created()
+                    .ok()
+                    .and_then(system_time_to_unix_secs)
+                    .unwrap_or(entry.created_secs);
+                keep_entries.push(entry);
+                keep_previews.push(prev);
+            } else {
+                self.manual_overrides.remove(&entry.id);
             }
         }
-        let removed = before - keep_entries.len();
+        let updated = keep_entries.len();
+        let removed = before - updated;
         self.entries = keep_entries;
         self.previews = keep_previews;
         self.rebuild_view_indices();
@@ -522,15 +519,15 @@ impl TableStore {
     }
 
     /// Sets or clears a per-row manual filename override on the currently selected entry.
-    pub fn set_selected_manual_override(&mut self, custom_name: Option<String>) -> bool {
+    pub fn set_selected_manual_override(&mut self, custom_name: Option<&str>) -> bool {
         let Some(sel_id) = self.selected_entry_id else {
             return false;
         };
-        match custom_name {
-            Some(name) if !name.trim().is_empty() => {
-                self.manual_overrides.insert(sel_id, name.trim().to_string());
+        match custom_name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(trimmed) => {
+                self.manual_overrides.insert(sel_id, trimmed.to_string());
             }
-            _ => {
+            None => {
                 self.manual_overrides.remove(&sel_id);
             }
         }
@@ -541,6 +538,66 @@ impl TableStore {
         self.selected_entry_id
             .is_some_and(|id| self.manual_overrides.contains_key(&id))
     }
+}
+
+fn parse_extension_filter(filter_lower: &str) -> Vec<&str> {
+    if !filter_lower.starts_with('.') || filter_lower.contains([' ', '\\', '/']) {
+        return Vec::new();
+    }
+    filter_lower
+        .split(',')
+        .map(|s| s.trim().trim_start_matches('.'))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn compare_entry_indices(
+    a_idx: usize,
+    b_idx: usize,
+    entries: &[FileEntry],
+    previews: &[PreviewResult],
+    dirs: &DirPool,
+    col: SortColumn,
+    natural: bool,
+) -> Ordering {
+    let (Some(a), Some(b)) = (entries.get(a_idx), entries.get(b_idx)) else {
+        return a_idx.cmp(&b_idx);
+    };
+    match col {
+        SortColumn::OriginalOrder => a_idx.cmp(&b_idx),
+        SortColumn::Name => cmp_names(&a.name, &b.name, natural),
+        SortColumn::NewName => {
+            let an = previews
+                .get(a_idx)
+                .and_then(|p| p.new_name.as_deref())
+                .unwrap_or(&a.name);
+            let bn = previews
+                .get(b_idx)
+                .and_then(|p| p.new_name.as_deref())
+                .unwrap_or(&b.name);
+            cmp_names(an, bn, natural)
+        }
+        SortColumn::Modified => a.modified_secs.cmp(&b.modified_secs),
+        SortColumn::Size => a.size.cmp(&b.size),
+        SortColumn::Directory => {
+            let ad = dirs.get(a.dir_id).map(|p| p.to_string_lossy());
+            let bd = dirs.get(b.dir_id).map(|p| p.to_string_lossy());
+            match (ad.as_deref(), bd.as_deref()) {
+                (Some(x), Some(y)) => cmp_names(x, y, natural),
+                _ => Ordering::Equal,
+            }
+        }
+        SortColumn::Status => {
+            let as_code = previews.get(a_idx).map_or(0, |p| p.status as u8);
+            let bs_code = previews.get(b_idx).map_or(0, |p| p.status as u8);
+            as_code.cmp(&bs_code)
+        }
+    }
+}
+
+fn system_time_to_unix_secs(time: SystemTime) -> Option<i64> {
+    let dur = time.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(dur.as_secs()).ok()
 }
 
 /// Custom `slint::Model` projecting visible rows lazily on demand.
@@ -579,18 +636,37 @@ impl Model for PreviewTableModel {
         let entry = store.entries.get(entry_idx)?;
         let prev = store.previews.get(entry_idx);
 
-        let status = prev.map(|p| p.status).unwrap_or(RowStatus::Unchanged);
+        let status = prev.map_or(RowStatus::Unchanged, |p| p.status);
         let new_name_ref = prev.and_then(|p| p.new_name.as_deref());
-        let changed = new_name_ref.is_some_and(|n| n != &*entry.name);
+        let has_ts = prev.is_some_and(PreviewResult::has_timestamp_change);
+        let dyn_dir = prev.and_then(PreviewResult::target_dir);
+        let changed =
+            new_name_ref.is_some_and(|n| n != &*entry.name) || has_ts || dyn_dir.is_some();
         let display_new = new_name_ref.unwrap_or(&entry.name);
-        let detail_text = prev.map(|p| p.error.label_zh_tw()).unwrap_or("");
-        let dir_path = store
-            .dirs
-            .get(entry.dir_id)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let detail_text = prev.map_or("", |p| p.error.label_zh_tw());
+        let dir_path = dyn_dir.map_or_else(
+            || {
+                store
+                    .dirs
+                    .get(entry.dir_id)
+                    .map_or_default(|p| p.to_string_lossy().into_owned())
+            },
+            |d| format!("→ {d}"),
+        );
+        let modified_text = prev.and_then(PreviewResult::new_modified_secs).map_or_else(
+            || format_timestamp(entry.modified_secs),
+            |ts| format!("→ {}", format_timestamp(ts)),
+        );
 
         let manual = store.manual_overrides.contains_key(&entry.id);
+        let status_label = if !entry.is_enabled() {
+            "已停用"
+        } else if manual && status == RowStatus::Ready {
+            "手動覆寫"
+        } else {
+            status.label_zh_tw()
+        };
+
         Some(PreviewRowData {
             enabled: entry.is_enabled(),
             selected: store.selected_entry_id == Some(entry.id),
@@ -598,16 +674,10 @@ impl Model for PreviewTableModel {
             new_name: SharedString::from(display_new),
             changed,
             manual_override: manual,
-            status_code: status as i32,
-            status_text: SharedString::from(if !entry.is_enabled() {
-                "已停用"
-            } else if manual && status == RowStatus::Ready {
-                "手動覆寫"
-            } else {
-                status.label_zh_tw()
-            }),
+            status_code: i32::from(status as u8),
+            status_text: SharedString::from(status_label),
             detail_text: SharedString::from(detail_text),
-            modified_text: SharedString::from(format_timestamp(entry.modified_secs)),
+            modified_text: SharedString::from(modified_text),
             size_text: SharedString::from(if entry.is_dir() {
                 "<資料夾>".to_string()
             } else {
@@ -656,16 +726,16 @@ pub fn apply_stats_to_window(
     elapsed_ms: f64,
     has_methods: bool,
 ) {
-    window.set_stat_total(total as i32);
-    window.set_stat_visible(visible as i32);
-    window.set_stat_changed(changed as i32);
-    window.set_stat_issues(issues as i32);
+    window.set_stat_total(i32::try_from(total).unwrap_or(i32::MAX));
+    window.set_stat_visible(i32::try_from(visible).unwrap_or(i32::MAX));
+    window.set_stat_changed(i32::try_from(changed).unwrap_or(i32::MAX));
+    window.set_stat_issues(i32::try_from(issues).unwrap_or(i32::MAX));
     window.set_stat_elapsed(SharedString::from(format!("{elapsed_ms:.1} ms")));
 
     let hint = if total == 0 {
         "拖放檔案或按 Ctrl+O / Ctrl+V 加入檔案"
     } else if !has_methods && changed == 0 {
-        "尚未加入重命名規則（左側可點快速範本或「+ 新增」）"
+        "尚未加入重命名規則（左側可點快速範本或「+ 新增規則」）"
     } else if issues > 0 {
         "有衝突或非法檔名，點擊左側「衝突／錯誤」可快速篩選"
     } else if changed == 0 {
@@ -680,12 +750,31 @@ pub fn sync_inspector_to_window(window: &AppWindow, store: &TableStore) {
     if let Some(vis) = store.selected_visual_row()
         && let Some((orig, new, dir, meta)) = store.selected_inspector_details()
     {
-        window.set_selected_row(vis as i32);
+        let diff = diff_filenames(&orig, &new);
+        let orig_spans: Vec<DiffSpanItem> = diff
+            .orig_spans
+            .into_iter()
+            .map(|s| DiffSpanItem {
+                kind: diff_kind_int(s.kind),
+                text: SharedString::from(s.text),
+            })
+            .collect();
+        let new_spans: Vec<DiffSpanItem> = diff
+            .new_spans
+            .into_iter()
+            .map(|s| DiffSpanItem {
+                kind: diff_kind_int(s.kind),
+                text: SharedString::from(s.text),
+            })
+            .collect();
+        window.set_selected_row(i32::try_from(vis).unwrap_or(i32::MAX));
         window.set_inspector_orig(SharedString::from(orig));
         window.set_inspector_new(SharedString::from(new));
         window.set_inspector_dir(SharedString::from(dir));
         window.set_inspector_meta(SharedString::from(meta));
         window.set_inspector_manual(store.selected_has_manual_override());
+        window.set_inspector_diff_orig(ModelRc::from(Rc::new(VecModel::from(orig_spans))));
+        window.set_inspector_diff_new(ModelRc::from(Rc::new(VecModel::from(new_spans))));
     } else {
         window.set_selected_row(-1);
         window.set_inspector_orig(SharedString::default());
@@ -693,6 +782,16 @@ pub fn sync_inspector_to_window(window: &AppWindow, store: &TableStore) {
         window.set_inspector_dir(SharedString::default());
         window.set_inspector_meta(SharedString::default());
         window.set_inspector_manual(false);
+        window.set_inspector_diff_orig(ModelRc::default());
+        window.set_inspector_diff_new(ModelRc::default());
+    }
+}
+
+fn diff_kind_int(kind: DiffKind) -> i32 {
+    match kind {
+        DiffKind::Equal => 0,
+        DiffKind::Removed => 1,
+        DiffKind::Added => 2,
     }
 }
 
@@ -705,36 +804,29 @@ fn cmp_names(a: &str, b: &str, natural: bool) -> Ordering {
 }
 
 fn cmp_ignore_ascii_case(a: &str, b: &str) -> Ordering {
-    let mut ai = a.bytes().map(|c| c.to_ascii_lowercase());
-    let mut bi = b.bytes().map(|c| c.to_ascii_lowercase());
-    loop {
-        match (ai.next(), bi.next()) {
-            (Some(ac), Some(bc)) => match ac.cmp(&bc) {
-                Ordering::Equal => continue,
-                non_eq => return non_eq,
-            },
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-        }
-    }
+    a.bytes()
+        .map(|c| c.to_ascii_lowercase())
+        .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
 }
 
 fn format_timestamp(unix_secs: i64) -> String {
     if unix_secs <= 0 {
         return "-".to_string();
     }
-    Local
-        .timestamp_opt(unix_secs, 0)
-        .single()
-        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_else(|| "-".to_string())
+    Local.timestamp_opt(unix_secs, 0).single().map_or_else(
+        || "-".to_string(),
+        |dt| dt.format("%Y-%m-%d %H:%M").to_string(),
+    )
 }
 
 fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "1-decimal human-readable file size display tolerates f64 rounding above 2^53 bytes"
+    )]
     let b = bytes as f64;
     if b >= GB {
         format!("{:.1} GB", b / GB)

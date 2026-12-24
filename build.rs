@@ -1,41 +1,43 @@
+use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=assets/icon_64.png");
     println!("cargo:rerun-if-changed=assets/app.rc");
 
-    slint_build::compile("ui/app.slint").expect("Failed to compile Slint UI");
+    slint_build::compile("ui/app.slint")?;
 
     #[cfg(target_os = "windows")]
-    embed_windows_icon();
+    embed_windows_icon()?;
+
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn embed_windows_icon() {
-    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+fn embed_windows_icon() -> Result<(), Box<dyn Error>> {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let rc_file = manifest_dir.join("assets").join("app.rc");
     if !rc_file.exists() {
-        return;
+        return Ok(());
     }
 
     let Some(rc_exe) = find_windows_rc_exe() else {
         println!("cargo:warning=Windows SDK rc.exe not found; skipping EXE icon embedding");
-        return;
+        return Ok(());
     };
 
-    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
     let res_file = out_dir.join("barenamer_icon.res");
 
-    let status = Command::new(&rc_exe)
+    match Command::new(&rc_exe)
         .arg("/nologo")
         .arg("/fo")
         .arg(&res_file)
         .arg(&rc_file)
-        .status();
-
-    match status {
+        .status()
+    {
         Ok(s) if s.success() => {
             println!("cargo:rustc-link-arg-bins={}", res_file.display());
         }
@@ -46,6 +48,7 @@ fn embed_windows_icon() {
             println!("cargo:warning=failed to run rc.exe ({e}); skipping EXE icon embedding");
         }
     }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -66,11 +69,9 @@ fn find_windows_rc_exe() -> Option<PathBuf> {
         .filter(|p| p.is_dir())
         .collect();
     versions.sort();
-    for ver in versions.into_iter().rev() {
-        let cand = ver.join("x64").join("rc.exe");
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
+    versions
+        .into_iter()
+        .rev()
+        .map(|ver| ver.join("x64").join("rc.exe"))
+        .find(|cand| cand.is_file())
 }

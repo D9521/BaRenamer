@@ -5,11 +5,18 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { BaTokens } from "../tokens.slint";
-import { RegexCaptureRow, RegexRecipeItem, SavedPresetItem } from "../types.slint";
 import {
+    CsvPreviewRow,
+    RegexCaptureRow,
+    RegexRecipeItem,
+    SavedPresetItem,
+} from "../types.slint";
+import {
+    BaCheckbox,
     BaCloseIcon,
     BaFlatButton,
     BaInput,
+    BaSegment3,
     BaSkewButton,
     BaTagChip,
 } from "../components.slint";
@@ -240,8 +247,8 @@ export component PresetManagerDialog inherits Rectangle {
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
-                    padding-top: 11px;
-                    padding-bottom: 11px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
                     spacing: 8px;
 
                     BaFlatButton {
@@ -612,8 +619,8 @@ export component RegexHelperDialog inherits Rectangle {
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
-                    padding-top: 11px;
-                    padding-bottom: 11px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
                     spacing: 10px;
                     Rectangle { horizontal-stretch: 1; background: transparent; }
                     BaFlatButton {
@@ -710,17 +717,20 @@ export component ManualRenameDialog inherits Rectangle {
                     font-size: 11px;
                     color: BaTokens.muted;
                 }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
             }
 
-            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle { height: 1px; vertical-stretch: 0; background: BaTokens.line; }
             Rectangle {
                 height: 54px;
+                vertical-stretch: 0;
                 background: BaTokens.paper-bg;
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
-                    padding-top: 11px;
-                    padding-bottom: 11px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
                     spacing: 8px;
 
                     if root.has-override : BaFlatButton {
@@ -934,8 +944,8 @@ export component UpdateDialog inherits Rectangle {
                 HorizontalLayout {
                     padding-left: 16px;
                     padding-right: 16px;
-                    padding-top: 11px;
-                    padding-bottom: 11px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
                     spacing: 8px;
 
                     BaFlatButton {
@@ -972,6 +982,420 @@ export component UpdateDialog inherits Rectangle {
                         width: 142px;
                         height: 30px;
                         clicked => { root.start-download(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CsvDialog inherits Rectangle {
+    in property <string> source-name: "";
+    in property <int> row-count: 0;
+    in property <int> col-count: 0;
+    in property <string> headers-hint: "";
+    in property <[CsvPreviewRow]> preview-rows;
+    in-out property <bool> has-header: true;
+    in-out property <int> match-mode: 0; // 0=ByRowOrder, 1=ByFilenameColumn
+    in property <int> list-file-count: 0;
+
+    callback close();
+    callback import-csv();
+    callback clear-csv();
+    callback options-changed(bool, int);
+    callback apply-as-overrides();
+    callback export-preview-csv();
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: min(670px, parent.width - 48px);
+        height: min(510px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 50px;
+                background: BaTokens.dialog-header-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    alignment: space-between;
+                    Rectangle { width: 30px; background: transparent; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "CSV 資料匯入與改名清單匯出";
+                            font-family: BaTokens.font-ui;
+                            font-size: 14.5px;
+                            font-weight: 800;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            width: 44px;
+                            height: 3px;
+                            x: (parent.width - self.width) / 2;
+                            background: BaTokens.yellow-line;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: csv-close-ta.has-hover ? BaTokens.btn-pale : transparent;
+                            BaCloseIcon { x: 10px; y: 10px; icon-color: BaTokens.ink; }
+                            csv-close-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    BaFlatButton {
+                        text: "匯入 CSV 檔案…";
+                        variant: 2;
+                        height: 30px;
+                        clicked => { root.import-csv(); }
+                    }
+                    if root.row-count > 0 : BaFlatButton {
+                        text: "套用第 2 欄為新檔名";
+                        variant: 1;
+                        height: 30px;
+                        enabled: root.list-file-count > 0;
+                        clicked => { root.apply-as-overrides(); }
+                    }
+                    if root.row-count > 0 : BaFlatButton {
+                        text: "清除 CSV";
+                        variant: 0;
+                        height: 30px;
+                        clicked => { root.clear-csv(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    BaFlatButton {
+                        text: "匯出目前預覽 CSV…";
+                        variant: 1;
+                        height: 30px;
+                        enabled: root.list-file-count > 0;
+                        clicked => { root.export-preview-csv(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        BaCheckbox {
+                            label: "首列為標題列";
+                            checked: root.has-header;
+                            toggled(v) => {
+                                root.has-header = v;
+                                root.options-changed(v, root.match-mode);
+                            }
+                        }
+                    }
+                    Text {
+                        text: "對應方式：";
+                        font-family: BaTokens.font-ui;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: BaTokens.muted;
+                        vertical-alignment: center;
+                    }
+                    BaFlatButton {
+                        text: "依列表順序";
+                        variant: root.match-mode == 0 ? 2 : 0;
+                        height: 26px;
+                        font-size: 11px;
+                        clicked => {
+                            root.match-mode = 0;
+                            root.options-changed(root.has-header, 0);
+                        }
+                    }
+                    BaFlatButton {
+                        text: "依第 1 欄檔名匹配";
+                        variant: root.match-mode == 1 ? 2 : 0;
+                        height: 26px;
+                        font-size: 11px;
+                        clicked => {
+                            root.match-mode = 1;
+                            root.options-changed(root.has-header, 1);
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                }
+
+                if root.row-count > 0 : Text {
+                    text: "已載入：" + root.source-name + "（" + root.row-count + " 列 × " + root.col-count + " 欄）  " + root.headers-hint;
+                    font-family: BaTokens.font-mono;
+                    font-size: 11px;
+                    color: BaTokens.status-ready-fg;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: BaTokens.line;
+                    background: BaTokens.paper-bg;
+                    clip: true;
+
+                    if root.row-count == 0 : VerticalLayout {
+                        alignment: center;
+                        padding: 20px;
+                        spacing: 6px;
+                        Text {
+                            text: "尚未匯入 CSV 資料";
+                            font-family: BaTokens.font-ui;
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "匯入後可在任意規則或動態目標目錄中使用 <CSV:1>、<CSV:2>… 引用對應欄位；\n或直接點「匯出目前預覽 CSV…」輸出 Excel 友善的對照報表。";
+                            font-family: BaTokens.font-ui;
+                            font-size: 11.5px;
+                            color: BaTokens.muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.row-count > 0 : csv-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+
+                        VerticalLayout {
+                            width: csv-scroll.visible-width;
+                            alignment: start;
+
+                            for r[i] in root.preview-rows : Rectangle {
+                                width: 100%;
+                                height: 30px;
+                                background: mod(i, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+                                    Text {
+                                        width: 34px;
+                                        text: "#" + r.line-no;
+                                        font-family: BaTokens.font-mono;
+                                        font-size: 11px;
+                                        color: BaTokens.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: r.summary;
+                                        font-family: BaTokens.font-mono;
+                                        font-size: 11.5px;
+                                        color: BaTokens.ink;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle {
+                height: 56px;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "提示：匯出檔自動帶 UTF-8 BOM，Microsoft Excel 開啟中文不亂碼。";
+                        font-family: BaTokens.font-ui;
+                        font-size: 11px;
+                        color: BaTokens.muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    BaFlatButton {
+                        text: "關閉";
+                        variant: 1;
+                        height: 32px;
+                        min-width: 76px;
+                        clicked => { root.close(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component BatchSelectDialog inherits Rectangle {
+    in-out property <string> pattern: "";
+    in-out property <int> match-mode: 1; // 0=Plain, 1=Wildcard, 2=Regex
+    in-out property <bool> case-sensitive: false;
+
+    callback close();
+    callback apply-check(string, int, bool, bool); // pattern, mode, case_sensitive, enable
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    Rectangle {
+        width: min(490px, parent.width - 48px);
+        height: 274px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: BaTokens.navy;
+        background: BaTokens.popup-bg;
+        clip: true;
+
+        VerticalLayout {
+            Rectangle {
+                height: 50px;
+                background: BaTokens.dialog-header-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    alignment: space-between;
+                    Rectangle { width: 30px; background: transparent; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "批次條件勾選 / 取消勾選";
+                            font-family: BaTokens.font-ui;
+                            font-size: 14.5px;
+                            font-weight: 800;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            width: 44px;
+                            height: 3px;
+                            x: (parent.width - self.width) / 2;
+                            background: BaTokens.yellow-line;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 4px;
+                            background: bs-close-ta.has-hover ? BaTokens.btn-pale : transparent;
+                            BaCloseIcon { x: 10px; y: 10px; icon-color: BaTokens.ink; }
+                            bs-close-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: BaTokens.line; }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                padding: 16px;
+                spacing: 10px;
+
+                BaInput {
+                    text <=> root.pattern;
+                    placeholder: root.match-mode == 1
+                        ? "輸入萬用字元，如 *.jpg 或 IMG_2025*"
+                        : root.match-mode == 2
+                            ? "輸入正規表達式，如 ^DSC_\\d+\\.JPG$"
+                            : "輸入要篩選的檔名關鍵字…";
+                    mono: true;
+                    clearable: true;
+                }
+
+                BaSegment3 {
+                    height: 28px;
+                    opt0: "純文字";
+                    opt1: "萬用字元 (* ?)";
+                    opt2: "正規表達式";
+                    selected: root.match-mode;
+                    changed(v) => { root.match-mode = v; }
+                }
+
+                BaCheckbox {
+                    label: "區分大小寫";
+                    checked: root.case-sensitive;
+                    toggled(v) => { root.case-sensitive = v; }
+                }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
+            }
+
+            Rectangle { height: 1px; vertical-stretch: 0; background: BaTokens.line; }
+            Rectangle {
+                height: 56px;
+                vertical-stretch: 0;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+
+                    BaFlatButton {
+                        text: "關閉";
+                        variant: 0;
+                        height: 32px;
+                        min-width: 64px;
+                        clicked => { root.close(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    BaFlatButton {
+                        text: "取消勾選符合項";
+                        variant: 0;
+                        height: 32px;
+                        enabled: root.pattern != "";
+                        clicked => {
+                            root.apply-check(root.pattern, root.match-mode, root.case-sensitive, false);
+                        }
+                    }
+                    BaFlatButton {
+                        text: "勾選符合項";
+                        variant: 2;
+                        height: 32px;
+                        enabled: root.pattern != "";
+                        clicked => {
+                            root.apply-check(root.pattern, root.match-mode, root.case-sensitive, true);
+                        }
                     }
                 }
             }

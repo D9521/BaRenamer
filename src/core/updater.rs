@@ -1,8 +1,9 @@
-//! Lightweight GitHub Releases auto-updater using native Windows WinHTTP
+//! Lightweight GitHub Releases auto-updater using native Windows `WinHTTP`
 //! (respects Windows system proxy/VPN, zero extra TLS crates), SHA-256 verification,
 //! and atomic rename-swap self-replacement for both Standard and Portable installs.
 
 use crate::core::error::CoreError;
+use crate::core::tags::append_fmt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -39,6 +40,7 @@ pub struct SemVer {
 
 impl SemVer {
     /// Parses `"v0.3.0"` or `"0.3.0"` (ignoring optional `-prerelease`/`+build` suffix).
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim().trim_start_matches(['v', 'V']);
         let core = trimmed.split(['-', '+']).next()?;
@@ -97,6 +99,10 @@ pub enum UpdateCheckResult {
 }
 
 /// Parses a GitHub `/releases/latest` JSON payload and compares it to `current_version`.
+///
+/// # Errors
+/// Returns a user-facing error message if JSON parsing, version parsing, asset selection,
+/// or HTTPS GitHub URL validation fails.
 pub fn parse_github_release_json(
     json: &str,
     current_version: &str,
@@ -121,12 +127,17 @@ pub fn parse_github_release_json(
         });
     }
 
+    validate_https_github_url(&payload.html_url)?;
+
     let exe_asset = payload
         .assets
         .iter()
         .find(|a| {
             let lower = a.name.to_ascii_lowercase();
-            lower.ends_with(".exe") && lower.contains("barenamer")
+            Path::new(&lower)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                && lower.contains("barenamer")
         })
         .ok_or_else(|| format!("版本 {} 尚未包含 Windows .exe 安裝檔", payload.tag_name))?;
 
@@ -142,11 +153,7 @@ pub fn parse_github_release_json(
         validate_https_github_url(u)?;
     }
 
-    let notes = payload
-        .body
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let notes = payload.body.unwrap_or_default().trim().to_string();
 
     Ok(UpdateCheckResult::Available(ReleaseInfo {
         tag_name: payload.tag_name,
@@ -161,12 +168,15 @@ pub fn parse_github_release_json(
 }
 
 /// Validates that `url` uses HTTPS and points to a trusted GitHub host.
+///
+/// # Errors
+/// Returns an error message if `url` is not HTTPS, has an invalid port, or uses an untrusted host.
 pub fn validate_https_github_url(url: &str) -> Result<(&str, u16, &str), String> {
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| "更新網址必須使用 HTTPS 安全連線".to_string())?;
     let (authority, path_and_query) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
+        Some(idx) => rest.split_at(idx),
         None => (rest, "/"),
     };
     let (host, port) = match authority.split_once(':') {
@@ -187,15 +197,18 @@ pub fn validate_https_github_url(url: &str) -> Result<(&str, u16, &str), String>
 }
 
 /// Parses a `SHA256SUMS.txt` file and extracts the lowercase hex digest for `asset_name`.
+#[must_use]
 pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
     for raw_line in sums_text.lines() {
         let line = raw_line.trim().trim_start_matches('\u{feff}');
-        if line.is_empty() {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
         let mut parts = line.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?.trim_start_matches('*');
+        let (Some(hash), Some(raw_name)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let name = raw_name.trim_start_matches('*');
         if hash.len() == 64
             && hash.bytes().all(|b| b.is_ascii_hexdigit())
             && name.eq_ignore_ascii_case(asset_name)
@@ -207,28 +220,33 @@ pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<Strin
 }
 
 /// Computes the lowercase SHA-256 hex digest of a local file.
+///
+/// # Errors
+/// Returns `CoreError::Io` if opening or reading `path` fails.
 pub fn compute_file_sha256(path: &Path) -> Result<String, CoreError> {
     let file = File::open(path).map_err(|e| CoreError::io(path, e))?;
     let mut reader = BufReader::new(file);
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 32 * 1024];
+    let mut buf = vec![0u8; 32 * 1024].into_boxed_slice();
     loop {
         let n = reader.read(&mut buf).map_err(|e| CoreError::io(path, e))?;
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+        }
     }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);
     for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
+        append_fmt(&mut hex, format_args!("{b:02x}"));
     }
     Ok(hex)
 }
 
 /// Returns the `.old` backup path beside `current_exe` (e.g. `BaRenamer.exe.old`).
+#[must_use]
 pub fn backup_exe_path(current_exe: &Path) -> PathBuf {
     let mut os = current_exe.as_os_str().to_os_string();
     os.push(".old");
@@ -236,6 +254,7 @@ pub fn backup_exe_path(current_exe: &Path) -> PathBuf {
 }
 
 /// Returns the temporary download staging path beside `current_exe` (`BaRenamer.exe.new`).
+#[must_use]
 pub fn staging_exe_path(current_exe: &Path) -> PathBuf {
     let mut os = current_exe.as_os_str().to_os_string();
     os.push(".new");
@@ -244,33 +263,39 @@ pub fn staging_exe_path(current_exe: &Path) -> PathBuf {
 
 /// Removes any leftover `.old` / `.new` files beside `current_exe` from a previous update.
 pub fn cleanup_update_artifacts(current_exe: &Path) {
-    let _ = fs::remove_file(backup_exe_path(current_exe));
-    let _ = fs::remove_file(staging_exe_path(current_exe));
+    remove_file_best_effort(&backup_exe_path(current_exe));
+    remove_file_best_effort(&staging_exe_path(current_exe));
 }
 
 /// Atomically swaps `current_exe` with `staged_new_exe` via rename (`exe -> exe.old`, `exe.new -> exe`).
 /// On Windows, renaming a currently running `.exe` is permitted by the OS.
 /// Rolls back cleanly if the second rename fails so the user is never left without an executable.
+///
+/// # Errors
+/// Returns a user-facing error message if `staged_new_exe` is missing or renaming fails.
 pub fn apply_staged_executable(current_exe: &Path, staged_new_exe: &Path) -> Result<(), String> {
     if !staged_new_exe.is_file() {
         return Err("找不到已下載的新版本執行檔".to_string());
     }
     let old_path = backup_exe_path(current_exe);
-    let _ = fs::remove_file(&old_path);
+    remove_file_best_effort(&old_path);
 
     fs::rename(current_exe, &old_path)
         .map_err(|e| format!("無法備份目前執行檔（資料夾可能沒有寫入權限）：{e}"))?;
 
     if let Err(e) = fs::rename(staged_new_exe, current_exe) {
         // Roll back immediately so the application remains intact.
-        let _ = fs::rename(&old_path, current_exe);
+        drop(fs::rename(&old_path, current_exe));
         return Err(format!("無法套用新版本執行檔（已自動復原）：{e}"));
     }
 
     Ok(())
 }
 
-/// Checks GitHub Releases over HTTPS for a newer version of BaRenamer.
+/// Checks GitHub Releases over HTTPS for a newer version of `BaRenamer`.
+///
+/// # Errors
+/// Returns a user-facing error message on network or response parsing failure.
 pub fn check_latest_release() -> Result<UpdateCheckResult, String> {
     let body = http_get_text(GITHUB_LATEST_RELEASE_URL, true)?;
     parse_github_release_json(&body, CURRENT_VERSION)
@@ -278,6 +303,10 @@ pub fn check_latest_release() -> Result<UpdateCheckResult, String> {
 
 /// Downloads the release `.exe` to `<current_exe>.new`, verifies PE header and SHA-256 checksum
 /// (when `SHA256SUMS.txt` is published on the release), and returns the staged path.
+///
+/// # Errors
+/// Returns a user-facing error message if the directory is not writable, download fails or is
+/// cancelled, PE header is invalid, or SHA-256 verification fails.
 pub fn download_and_verify_release<F>(
     info: &ReleaseInfo,
     current_exe: &Path,
@@ -290,62 +319,81 @@ where
     let Some(parent) = current_exe.parent() else {
         return Err("無法取得程式所在目錄".to_string());
     };
-    // Verify write permission early before spending bandwidth.
-    let probe = parent.join(".barenamer_update_probe");
-    fs::write(&probe, b"ok")
-        .map_err(|_| "程式所在目錄沒有寫入權限（例如 Program Files），請點「前往 GitHub 頁面」手動更新。".to_string())?;
-    let _ = fs::remove_file(&probe);
+    verify_dir_writable(parent)?;
 
     let expected_sha = if let Some(ref sums_url) = info.sha256sums_url {
         let sums_text = http_get_text(sums_url, false)?;
-        parse_sha256_for_asset(&sums_text, &info.exe_asset_name)
+        let digest = parse_sha256_for_asset(&sums_text, &info.exe_asset_name).ok_or_else(|| {
+            "SHA256SUMS.txt 缺少對應執行檔的校驗碼，為安全起見已中止更新".to_string()
+        })?;
+        Some(digest)
     } else {
         None
     };
 
     let staged = staging_exe_path(current_exe);
-    let _ = fs::remove_file(&staged);
+    remove_file_best_effort(&staged);
 
-    let download_res = http_download_file(
+    if let Err(e) = http_download_file(
         &info.exe_download_url,
         &staged,
         info.exe_size,
         cancel,
         &mut on_progress,
-    );
-    if let Err(e) = download_res {
-        let _ = fs::remove_file(&staged);
+    ) {
+        remove_file_best_effort(&staged);
         return Err(e);
     }
 
-    // Sanity check: Windows PE executable starts with "MZ".
-    let mut magic = [0u8; 2];
-    let ok_magic = File::open(&staged)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok()
-        && magic == *b"MZ";
-    if !ok_magic {
-        let _ = fs::remove_file(&staged);
-        return Err("下載的檔案不是有效的 Windows 執行檔，已中止更新".to_string());
-    }
-
-    if let Some(expected) = expected_sha {
-        let actual = compute_file_sha256(&staged)
-            .map_err(|e| format!("計算檔案雜湊失敗：{e}"))?;
-        if actual != expected {
-            let _ = fs::remove_file(&staged);
-            return Err(format!(
-                "SHA-256 校驗不符（預期 {}…，實際 {}…），已刪除下載檔",
-                &expected[..12],
-                &actual[..12]
-            ));
-        }
+    if let Err(e) = verify_downloaded_exe(&staged, expected_sha.as_deref()) {
+        remove_file_best_effort(&staged);
+        return Err(e);
     }
 
     Ok(staged)
 }
 
+fn verify_dir_writable(dir: &Path) -> Result<(), String> {
+    let probe = dir.join(".barenamer_update_probe");
+    fs::write(&probe, b"ok").map_err(|_| {
+        "程式所在目錄沒有寫入權限（例如 Program Files），請點「前往 GitHub 頁面」手動更新。"
+            .to_string()
+    })?;
+    remove_file_best_effort(&probe);
+    Ok(())
+}
+
+fn verify_downloaded_exe(staged: &Path, expected_sha: Option<&str>) -> Result<(), String> {
+    // Sanity check: Windows PE executable starts with "MZ".
+    let mut magic = [0u8; 2];
+    let ok_magic = File::open(staged)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && magic == *b"MZ";
+    if !ok_magic {
+        return Err("下載的檔案不是有效的 Windows 執行檔，已中止更新".to_string());
+    }
+
+    if let Some(expected) = expected_sha {
+        let actual = compute_file_sha256(staged).map_err(|e| format!("計算檔案雜湊失敗：{e}"))?;
+        if actual != expected {
+            let exp_short = expected.get(..12).unwrap_or(expected);
+            let act_short = actual.get(..12).unwrap_or(&actual);
+            return Err(format!(
+                "SHA-256 校驗不符（預期 {exp_short}…，實際 {act_short}…），已刪除下載檔"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn remove_file_best_effort(path: &Path) {
+    // Best-effort cleanup of staging/probe/backup files; failure is non-fatal.
+    drop(fs::remove_file(path));
+}
+
 #[cfg(windows)]
+#[expect(unsafe_code, reason = "Windows native WinHTTP FFI client")]
 mod winhttp_client {
     use super::validate_https_github_url;
     use std::ffi::c_void;
@@ -363,21 +411,29 @@ mod winhttp_client {
     use windows::core::{HSTRING, PCWSTR};
 
     struct HandleGuard(*mut c_void);
+
     impl Drop for HandleGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
-                unsafe {
-                    let _ = WinHttpCloseHandle(self.0);
-                }
+                // SAFETY: `self.0` is an owned non-null WinHTTP handle closed exactly once on drop.
+                drop(unsafe { WinHttpCloseHandle(self.0) });
             }
         }
+    }
+
+    /// Holds `WinHTTP` handles in child-before-parent drop order (`req` -> `connect` -> `session`).
+    struct WinHttpRequest {
+        req: HandleGuard,
+        _connect: HandleGuard,
+        _session: HandleGuard,
+        content_len: u64,
     }
 
     fn open_get_request(
         url: &str,
         github_api_headers: bool,
         receive_timeout_ms: i32,
-    ) -> Result<(HandleGuard, HandleGuard, HandleGuard, u64), String> {
+    ) -> Result<WinHttpRequest, String> {
         let (host, port, path) = validate_https_github_url(url)?;
 
         let agent = HSTRING::from(format!("BaRenamer/{}", super::CURRENT_VERSION));
@@ -385,6 +441,7 @@ mod winhttp_client {
         let verb_h = HSTRING::from("GET");
         let path_h = HSTRING::from(path);
 
+        // SAFETY: All HSTRING buffers outlive their WinHTTP calls; handles are wrapped in RAII guards.
         unsafe {
             let session_raw = WinHttpOpen(
                 PCWSTR(agent.as_ptr()),
@@ -397,7 +454,13 @@ mod winhttp_client {
                 return Err("無法初始化 Windows 網路連線 (WinHttpOpen)".to_string());
             }
             let session = HandleGuard(session_raw);
-            let _ = WinHttpSetTimeouts(session.0, 10_000, 15_000, 15_000, receive_timeout_ms);
+            drop(WinHttpSetTimeouts(
+                session.0,
+                10_000,
+                15_000,
+                15_000,
+                receive_timeout_ms,
+            ));
 
             let connect_raw = WinHttpConnect(session.0, PCWSTR(host_h.as_ptr()), port, 0);
             if connect_raw.is_null() {
@@ -434,66 +497,102 @@ mod winhttp_client {
             WinHttpReceiveResponse(req.0, std::ptr::null_mut())
                 .map_err(|e| format!("接收伺服器回應失敗：{e}"))?;
 
-            let mut status_code: u32 = 0;
-            let mut status_len = std::mem::size_of::<u32>() as u32;
-            let mut idx: u32 = 0;
-            WinHttpQueryHeaders(
-                req.0,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status_code as *mut u32 as *mut c_void),
-                &mut status_len,
-                &mut idx,
-            )
-            .map_err(|e| format!("讀取 HTTP 狀態碼失敗：{e}"))?;
+            check_status_code(req.0)?;
+            let content_len = query_content_length(req.0);
 
-            if status_code == 403 {
-                return Err("GitHub API 請求受限（403 Rate Limit），請稍後再試或直接前往 GitHub 頁面".to_string());
-            }
-            if status_code == 404 {
-                return Err("目前 GitHub 上找不到已發佈的正式版本 (404)".to_string());
-            }
-            if !(200..300).contains(&status_code) {
-                return Err(format!("伺服器回傳錯誤狀態碼：HTTP {status_code}"));
-            }
-
-            let mut content_len: u64 = 0;
-            let mut cl_size = std::mem::size_of::<u64>() as u32;
-            let mut cl_idx: u32 = 0;
-            let _ = WinHttpQueryHeaders(
-                req.0,
-                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
-                PCWSTR::null(),
-                Some(&mut content_len as *mut u64 as *mut c_void),
-                &mut cl_size,
-                &mut cl_idx,
-            );
-
-            Ok((session, connect, req, content_len))
+            Ok(WinHttpRequest {
+                req,
+                _connect: connect,
+                _session: session,
+                content_len,
+            })
         }
     }
 
+    unsafe fn check_status_code(req_handle: *mut c_void) -> Result<(), String> {
+        let mut status_code: u32 = 0;
+        let mut status_len = u32::try_from(size_of::<u32>()).unwrap_or(4);
+        let mut idx: u32 = 0;
+        // SAFETY: `req_handle` is an open WinHTTP request with received response headers.
+        unsafe {
+            WinHttpQueryHeaders(
+                req_handle,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some((&raw mut status_code).cast::<c_void>()),
+                &raw mut status_len,
+                &raw mut idx,
+            )
+            .map_err(|e| format!("讀取 HTTP 狀態碼失敗：{e}"))?;
+        }
+
+        if status_code == 403 {
+            return Err(
+                "GitHub API 請求受限（403 Rate Limit），請稍後再試或直接前往 GitHub 頁面"
+                    .to_string(),
+            );
+        }
+        if status_code == 404 {
+            return Err("目前 GitHub 上找不到已發佈的正式版本 (404)".to_string());
+        }
+        if !(200..300).contains(&status_code) {
+            return Err(format!("伺服器回傳錯誤狀態碼：HTTP {status_code}"));
+        }
+        Ok(())
+    }
+
+    unsafe fn query_content_length(req_handle: *mut c_void) -> u64 {
+        let mut content_len: u64 = 0;
+        let mut cl_size = u32::try_from(size_of::<u64>()).unwrap_or(8);
+        let mut cl_idx: u32 = 0;
+        // SAFETY: Optional Content-Length header; returns 0 if chunked or absent.
+        if unsafe {
+            WinHttpQueryHeaders(
+                req_handle,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+                PCWSTR::null(),
+                Some((&raw mut content_len).cast::<c_void>()),
+                &raw mut cl_size,
+                &raw mut cl_idx,
+            )
+        }
+        .is_err()
+        {
+            return 0;
+        }
+        content_len
+    }
+
     pub fn http_get_text(url: &str, github_api_headers: bool) -> Result<String, String> {
-        let (_session, _connect, req, _) = open_get_request(url, github_api_headers, 20_000)?;
+        let req = open_get_request(url, github_api_headers, 20_000)?;
         let mut bytes = Vec::with_capacity(8192);
         let mut buf = [0u8; 8192];
 
+        // SAFETY: `req.req.0` is an open WinHTTP request handle; `buf` is valid for `to_read` bytes.
         unsafe {
             loop {
                 let mut avail: u32 = 0;
-                WinHttpQueryDataAvailable(req.0, &mut avail)
+                WinHttpQueryDataAvailable(req.req.0, &raw mut avail)
                     .map_err(|e| format!("讀取回應資料失敗：{e}"))?;
                 if avail == 0 {
                     break;
                 }
-                let to_read = (avail as usize).min(buf.len()) as u32;
+                let max_chunk = u32::try_from(buf.len()).unwrap_or(8192);
+                let to_read = avail.min(max_chunk);
                 let mut read: u32 = 0;
-                WinHttpReadData(req.0, buf.as_mut_ptr() as *mut c_void, to_read, &mut read)
-                    .map_err(|e| format!("讀取回應資料失敗：{e}"))?;
+                WinHttpReadData(
+                    req.req.0,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    to_read,
+                    &raw mut read,
+                )
+                .map_err(|e| format!("讀取回應資料失敗：{e}"))?;
                 if read == 0 {
                     break;
                 }
-                bytes.extend_from_slice(&buf[..read as usize]);
+                if let Some(chunk) = buf.get(..read as usize) {
+                    bytes.extend_from_slice(chunk);
+                }
                 if bytes.len() > 2 * 1024 * 1024 {
                     return Err("回應內容過大".to_string());
                 }
@@ -513,46 +612,53 @@ mod winhttp_client {
     where
         F: FnMut(u64, u64),
     {
-        let (_session, _connect, req, header_len) = open_get_request(url, false, 60_000)?;
-        let total = if header_len > 0 {
-            header_len
+        let req = open_get_request(url, false, 60_000)?;
+        let total = if req.content_len > 0 {
+            req.content_len
         } else {
             fallback_total
         };
 
         let file = File::create(dest).map_err(|e| format!("無法建立暫存下載檔：{e}"))?;
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
-        let mut buf = [0u8; 32 * 1024];
+        let mut buf = vec![0u8; 32 * 1024].into_boxed_slice();
         let mut downloaded: u64 = 0;
 
+        // SAFETY: `req.req.0` is an open WinHTTP request handle; `buf` is valid for `to_read` bytes.
         unsafe {
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("已取消下載更新".to_string());
                 }
                 let mut avail: u32 = 0;
-                WinHttpQueryDataAvailable(req.0, &mut avail)
+                WinHttpQueryDataAvailable(req.req.0, &raw mut avail)
                     .map_err(|e| format!("下載中斷：{e}"))?;
                 if avail == 0 {
                     break;
                 }
-                let to_read = (avail as usize).min(buf.len()) as u32;
+                let max_chunk = u32::try_from(buf.len()).unwrap_or(32 * 1024);
+                let to_read = avail.min(max_chunk);
                 let mut read: u32 = 0;
-                WinHttpReadData(req.0, buf.as_mut_ptr() as *mut c_void, to_read, &mut read)
-                    .map_err(|e| format!("下載讀取失敗：{e}"))?;
+                WinHttpReadData(
+                    req.req.0,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    to_read,
+                    &raw mut read,
+                )
+                .map_err(|e| format!("下載讀取失敗：{e}"))?;
                 if read == 0 {
                     break;
                 }
-                writer
-                    .write_all(&buf[..read as usize])
-                    .map_err(|e| format!("寫入下載檔失敗：{e}"))?;
-                downloaded += read as u64;
+                if let Some(chunk) = buf.get(..read as usize) {
+                    writer
+                        .write_all(chunk)
+                        .map_err(|e| format!("寫入下載檔失敗：{e}"))?;
+                }
+                downloaded = downloaded.saturating_add(u64::from(read));
                 on_progress(downloaded, total);
             }
         }
-        writer
-            .flush()
-            .map_err(|e| format!("寫入暫存檔失敗：{e}"))?;
+        writer.flush().map_err(|e| format!("寫入暫存檔失敗：{e}"))?;
         Ok(())
     }
 }

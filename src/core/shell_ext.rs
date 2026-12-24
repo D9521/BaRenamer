@@ -16,12 +16,19 @@ pub struct ContextMenuSpec {
 
 const MENU_LABEL_ITEM: &str = "使用 BaRenamer 批量重命名";
 const MENU_LABEL_BG: &str = "使用 BaRenamer 批量重命名此資料夾";
+#[cfg(windows)]
+const CONTEXT_MENU_KEY_PATHS: &[&str] = &[
+    r"Software\Classes\*\shell\BaRenamer",
+    r"Software\Classes\Directory\shell\BaRenamer",
+    r"Software\Classes\Directory\Background\shell\BaRenamer",
+];
 
 /// Builds the deterministic HKCU registry entries for files, folders, and folder backgrounds.
 ///
 /// Uses `MultiSelectModel = "Document"` so Windows Explorer invokes the verb for EVERY selected
 /// file/folder (instead of `"Player"`, which only sends the 1st item without a COM handler).
 /// Our single-instance loopback IPC automatically coalesces all invoked paths into one window.
+#[must_use]
 pub fn build_context_menu_specs(exe_path: &Path) -> Vec<ContextMenuSpec> {
     let exe = exe_path.to_string_lossy();
     let icon = format!("\"{exe}\",0");
@@ -50,7 +57,10 @@ pub fn build_context_menu_specs(exe_path: &Path) -> Vec<ContextMenuSpec> {
     ]
 }
 
-/// Registers BaRenamer into the current user's Windows Explorer right-click context menu.
+/// Registers `BaRenamer` into the current user's Windows Explorer right-click context menu.
+///
+/// # Errors
+/// Returns `CoreError::Registry` if writing to `HKCU\Software\Classes` fails.
 #[cfg(windows)]
 pub fn register_context_menu(exe_path: &Path) -> Result<(), CoreError> {
     use winreg::RegKey;
@@ -78,18 +88,17 @@ pub fn register_context_menu(exe_path: &Path) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Removes BaRenamer from the current user's Windows Explorer right-click context menu.
+/// Removes `BaRenamer` from the current user's Windows Explorer right-click context menu.
+///
+/// # Errors
+/// Returns `CoreError::Registry` if deleting the registry keys fails for a reason other than `NotFound`.
 #[cfg(windows)]
 pub fn unregister_context_menu() -> Result<(), CoreError> {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    for path in [
-        r"Software\Classes\*\shell\BaRenamer",
-        r"Software\Classes\Directory\shell\BaRenamer",
-        r"Software\Classes\Directory\Background\shell\BaRenamer",
-    ] {
+    for path in CONTEXT_MENU_KEY_PATHS {
         match hkcu.delete_subkey_all(path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -99,8 +108,9 @@ pub fn unregister_context_menu() -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Checks whether BaRenamer is currently registered in `HKCU\Software\Classes`.
+/// Checks whether `BaRenamer` is currently registered in `HKCU\Software\Classes`.
 #[cfg(windows)]
+#[must_use]
 pub fn is_context_menu_registered() -> bool {
     use winreg::RegKey;
     use winreg::enums::HKEY_CURRENT_USER;
@@ -118,13 +128,16 @@ pub fn is_context_menu_registered() -> bool {
 #[cfg(windows)]
 pub fn refresh_context_menu_if_registered(exe_path: &Path) {
     if is_context_menu_registered() {
-        let _ = register_context_menu(exe_path);
+        // Best-effort silent refresh on startup; user can retry explicitly in Settings.
+        drop(register_context_menu(exe_path));
     }
 }
 
 #[cfg(not(windows))]
 pub fn refresh_context_menu_if_registered(_exe_path: &Path) {}
 
+/// # Errors
+/// Always returns `CoreError::Registry` on non-Windows platforms.
 #[cfg(not(windows))]
 pub fn register_context_menu(_exe_path: &Path) -> Result<(), CoreError> {
     Err(CoreError::Registry(
@@ -132,12 +145,15 @@ pub fn register_context_menu(_exe_path: &Path) -> Result<(), CoreError> {
     ))
 }
 
+/// # Errors
+/// Always returns `Ok(())` on non-Windows platforms.
 #[cfg(not(windows))]
 pub fn unregister_context_menu() -> Result<(), CoreError> {
     Ok(())
 }
 
 #[cfg(not(windows))]
+#[must_use]
 pub fn is_context_menu_registered() -> bool {
     false
 }

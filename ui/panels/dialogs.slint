@@ -11,6 +11,7 @@ import {
     BaInput,
     BaSegment3,
     BaSegment4,
+    BaSegment5,
     BaSkewButton,
 } from "../components.slint";
 
@@ -103,11 +104,14 @@ export component AddFolderDialog inherits Rectangle {
                         changed(v) => { root.import-mode = v; }
                     }
                 }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
             }
 
-            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle { height: 1px; vertical-stretch: 0; background: BaTokens.line; }
             Rectangle {
                 height: 56px;
+                vertical-stretch: 0;
                 background: BaTokens.paper-bg;
                 HorizontalLayout {
                     padding-left: 18px;
@@ -209,7 +213,7 @@ export component BatchConfirmDialog inherits Rectangle {
                 }
 
                 Text {
-                    text: "系統將自動啟用雙階段防環路保護並寫入撤銷日誌，事後可隨時於「撤銷」視窗精準還原。";
+                    text: "系統將自動啟用雙階段防環路保護並寫入撤銷日誌，事後可隨時於「批次撤銷」視窗精準還原。";
                     font-family: BaTokens.font-ui;
                     font-size: 11.5px;
                     color: BaTokens.muted;
@@ -221,11 +225,14 @@ export component BatchConfirmDialog inherits Rectangle {
                     checked: root.skip-future-confirm;
                     toggled(v) => { root.skip-future-confirm = v; }
                 }
+
+                Rectangle { vertical-stretch: 1; background: transparent; }
             }
 
-            Rectangle { height: 1px; background: BaTokens.line; }
+            Rectangle { height: 1px; vertical-stretch: 0; background: BaTokens.line; }
             Rectangle {
                 height: 56px;
+                vertical-stretch: 0;
                 background: BaTokens.paper-bg;
                 HorizontalLayout {
                     padding-left: 18px;
@@ -257,21 +264,21 @@ export component BatchConfirmDialog inherits Rectangle {
     }
 }
 
-// Categorized Tag Browser using Rust-filtered items + ScrollView (100% smooth wheel & scrollbar!).
+// Categorized Tag Browser using Rust-filtered items + ScrollView (click any row to copy tag).
 export component TagBrowserDialog inherits Rectangle {
     in property <[TagCatalogItem]> tags;
     in-out property <int> active-cat: 0;
 
     callback close();
     callback category-changed(int);
-    callback pick-tag(string);
+    callback copy-tag(string);
 
     background: BaTokens.scrim;
     TouchArea {}
 
     Rectangle {
-        width: min(640px, parent.width - 48px);
-        height: min(490px, parent.height - 48px);
+        width: min(690px, parent.width - 48px);
+        height: min(510px, parent.height - 48px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: 8px;
@@ -330,11 +337,12 @@ export component TagBrowserDialog inherits Rectangle {
                 padding: 16px;
                 spacing: 10px;
 
-                BaSegment4 {
+                BaSegment5 {
                     opt0: "檔名與序號";
                     opt1: "日期與時間";
                     opt2: "圖片 EXIF";
                     opt3: "音訊標籤";
+                    opt4: "雜湊／CSV";
                     selected: root.active-cat;
                     changed(v) => {
                         root.active-cat = v;
@@ -380,13 +388,14 @@ export component TagBrowserDialog inherits Rectangle {
                                     spacing: 12px;
 
                                     Text {
-                                        width: 175px;
+                                        width: 190px;
                                         text: item.syntax;
                                         font-family: BaTokens.font-mono;
                                         font-size: 12px;
                                         font-weight: 700;
                                         color: BaTokens.status-ready-fg;
                                         vertical-alignment: center;
+                                        overflow: elide;
                                     }
                                     VerticalLayout {
                                         horizontal-stretch: 1;
@@ -398,25 +407,27 @@ export component TagBrowserDialog inherits Rectangle {
                                             font-size: 12px;
                                             font-weight: 600;
                                             color: BaTokens.ink;
+                                            overflow: elide;
                                         }
                                         Text {
                                             text: "範例：" + item.example;
                                             font-family: BaTokens.font-mono;
                                             font-size: 10.5px;
                                             color: BaTokens.muted;
+                                            overflow: elide;
                                         }
                                     }
                                     VerticalLayout {
                                         alignment: center;
                                         Rectangle {
-                                            width: 48px;
+                                            width: 52px;
                                             height: 24px;
                                             border-radius: 3px;
                                             border-width: 1px;
                                             border-color: BaTokens.input-border;
                                             background: row-ta.has-hover ? BaTokens.cyan : BaTokens.paper-bg;
                                             Text {
-                                                text: "插入";
+                                                text: "複製";
                                                 font-family: BaTokens.font-ui;
                                                 font-size: 11px;
                                                 font-weight: 700;
@@ -430,7 +441,7 @@ export component TagBrowserDialog inherits Rectangle {
 
                                 row-ta := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { root.pick-tag(item.syntax); }
+                                    clicked => { root.copy-tag(item.syntax); }
                                 }
                             }
                         }
@@ -438,10 +449,11 @@ export component TagBrowserDialog inherits Rectangle {
                 }
 
                 Text {
-                    text: "註：圖片 EXIF 與音訊標籤採按需惰性讀取，僅於管線實際使用時於背景讀取並快取。";
+                    text: "提示：點選任一列即可複製標籤語法，再用 Ctrl+V 貼入任意輸入框或目標資料夾；EXIF／音訊／SHA-256 均採惰性計算。";
                     font-family: BaTokens.font-ui;
                     font-size: 11px;
                     color: BaTokens.muted;
+                    wrap: word-wrap;
                 }
             }
         }
@@ -712,17 +724,22 @@ export component ProgressOverlay inherits Rectangle {
     in property <string> message: "";
     in property <float> progress: 0.0;
     in property <bool> done: false;
+    in property <bool> can-cancel: false;
+    in property <bool> cancelling: false;
     in property <bool> can-quick-undo: false;
+    in property <bool> can-retry-failed: false;
     in property <[FailureItem]> failures;
     callback close();
+    callback cancel-batch();
     callback quick-undo();
+    callback retry-failed-only();
 
     background: BaTokens.scrim;
     TouchArea {}
 
     Rectangle {
-        width: root.failures.length > 0 ? 540px : 430px;
-        height: root.failures.length > 0 ? 350px : 185px;
+        width: min(root.failures.length > 0 ? 560px : 440px, parent.width - 48px);
+        height: min(root.failures.length > 0 ? 360px : 206px, parent.height - 48px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         border-radius: 8px;
@@ -760,6 +777,11 @@ export component ProgressOverlay inherits Rectangle {
                 font-size: 12px;
                 color: BaTokens.muted;
                 wrap: word-wrap;
+            }
+
+            if root.failures.length == 0 : Rectangle {
+                vertical-stretch: 1;
+                background: transparent;
             }
 
             if root.failures.length > 0 : Rectangle {
@@ -801,9 +823,28 @@ export component ProgressOverlay inherits Rectangle {
                 }
             }
 
+            if !root.done && root.can-cancel : HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                BaFlatButton {
+                    text: root.cancelling ? "正在安全中止…" : "取消執行";
+                    variant: 0;
+                    height: 32px;
+                    min-width: 96px;
+                    enabled: !root.cancelling;
+                    clicked => { root.cancel-batch(); }
+                }
+            }
+
             if root.done : HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
+                if root.can-retry-failed : BaFlatButton {
+                    text: "僅保留失敗項重試";
+                    variant: 1;
+                    height: 32px;
+                    clicked => { root.retry-failed-only(); }
+                }
                 if root.can-quick-undo : BaFlatButton {
                     text: "立即撤銷本次";
                     variant: 0;

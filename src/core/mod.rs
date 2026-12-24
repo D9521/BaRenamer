@@ -1,9 +1,13 @@
-//! Core domain modules for BaRenamer.
+//! Core domain modules for `BaRenamer`.
 
+pub mod cli;
 pub mod collision;
 pub mod config;
+pub mod csv_io;
+pub mod diff;
 pub mod error;
 pub mod executor;
+pub mod list_ops;
 pub mod metadata;
 pub mod model;
 pub mod pipeline;

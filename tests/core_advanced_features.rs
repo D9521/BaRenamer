@@ -1,11 +1,11 @@
 //! Integration tests for Advanced Renamer-grade features:
-//! - AppConfig JSON persistence & clamping
+//! - `AppConfig` JSON persistence & clamping
 //! - Natural numeric sorting (`img2 < img10`)
 //! - Companion-file Pair Renaming (`DSC001.JPG` + `DSC001.RAW` + `DSC001.XMP`)
 //! - `<Tag>` evaluation inside `Replace::replace_with`
 //! - Custom conflict numbering formats & illegal-character auto-sanitization
 //! - Incremental race-free scanning & system/hidden file filtering
-//! - UndoStore clear_all
+//! - `UndoStore` `clear_all`
 
 use barenamer::core::collision::{
     CollisionOptions, resolve_collisions_with_options, sanitize_illegal_chars,
@@ -16,7 +16,8 @@ use barenamer::core::config::{
 };
 use barenamer::core::metadata::MetadataCache;
 use barenamer::core::model::{
-    ApplyTo, BatchMode, ConflictPolicy, DirPool, FileEntry, PreviewResult, RowStatus, natural_cmp,
+    ApplyTo, BatchMode, ConflictPolicy, DirPool, ErrorCode, FileEntry, PreviewResult, RowStatus,
+    natural_cmp,
 };
 use barenamer::core::pipeline::{
     CompiledPipeline, MethodNode, RenameMethod, ReplaceOccurrence, ReplacePair,
@@ -176,12 +177,14 @@ fn test_custom_conflict_format_and_illegal_char_sanitization() {
         PreviewResult {
             new_name: Some("Song: A/B?.mp3".into()),
             status: RowStatus::Ready,
-            error: Default::default(),
+            error: ErrorCode::default(),
+            extra: None,
         },
         PreviewResult {
             new_name: Some("Song: A/B?.mp3".into()),
             status: RowStatus::Ready,
-            error: Default::default(),
+            error: ErrorCode::default(),
+            extra: None,
         },
     ];
 
@@ -206,10 +209,7 @@ fn test_custom_conflict_format_and_illegal_char_sanitization() {
     assert_eq!(stats.errors, 0);
     assert_eq!(stats.conflicts, 0);
     assert_eq!(previews[0].new_name.as_deref(), Some("Song_ A_B_.mp3"));
-    assert_eq!(
-        previews[1].new_name.as_deref(),
-        Some("Song_ A_B_ (02).mp3")
-    );
+    assert_eq!(previews[1].new_name.as_deref(), Some("Song_ A_B_ (02).mp3"));
 
     assert_eq!(
         sanitize_illegal_chars("a:b*c?.txt", IllegalCharPolicy::Remove, "").as_deref(),
@@ -250,11 +250,11 @@ fn test_incremental_scan_and_system_junk_filter() {
     store
         .record_batch(
             BatchMode::Rename,
-            &[barenamer::core::executor::BatchOperation {
-                src: tmp.path().join("a.txt"),
-                dst: tmp.path().join("b.txt"),
-                is_dir: false,
-            }],
+            &[barenamer::core::executor::BatchOperation::new(
+                tmp.path().join("a.txt"),
+                tmp.path().join("b.txt"),
+                false,
+            )],
         )
         .unwrap();
     assert_eq!(store.list_batches().unwrap().len(), 1);
@@ -290,7 +290,10 @@ fn test_portable_storage_detection_triggers() {
     assert!(cli_portable.is_forced_by_cli());
     assert_eq!(
         cli_portable.config_path(),
-        exe_tmp.path().join(PORTABLE_DATA_DIR_NAME).join("config.json")
+        exe_tmp
+            .path()
+            .join(PORTABLE_DATA_DIR_NAME)
+            .join("config.json")
     );
     assert_eq!(
         cli_portable.undo_dir(),
@@ -320,95 +323,91 @@ fn test_portable_storage_detection_triggers() {
     assert!(from_data_cfg.is_portable());
 }
 
+fn record_dummy_undo_batch(store: &UndoStore, dir: &Path, src: &str, dst: &str) {
+    store
+        .record_batch(
+            BatchMode::Rename,
+            &[barenamer::core::executor::BatchOperation::new(
+                dir.join(src),
+                dir.join(dst),
+                false,
+            )],
+        )
+        .unwrap();
+}
+
+fn resolved_storage_mode(exe_dir: &Path, std_dir: &Path) -> StorageMode {
+    StorageLayout::resolve(Some(exe_dir.to_path_buf()), std_dir.to_path_buf(), false).mode()
+}
+
 #[test]
 fn test_portable_mode_switch_roundtrip_and_undo_migration() {
     let exe_tmp = tempdir().unwrap();
     let std_tmp = tempdir().unwrap();
-
     let cfg = AppConfig {
         pair_renaming: true,
         window_width: 1360.0,
         ..Default::default()
     };
 
-    // Seed Standard mode with one undo batch
     let initial = StorageLayout::resolve(
         Some(exe_tmp.path().to_path_buf()),
         std_tmp.path().to_path_buf(),
         false,
     );
     assert_eq!(initial.mode(), StorageMode::Standard);
-    let std_undo = UndoStore::with_dir(initial.undo_dir());
-    std_undo
-        .record_batch(
-            BatchMode::Rename,
-            &[barenamer::core::executor::BatchOperation {
-                src: exe_tmp.path().join("old.txt"),
-                dst: exe_tmp.path().join("new.txt"),
-                is_dir: false,
-            }],
-        )
-        .unwrap();
+    record_dummy_undo_batch(
+        &UndoStore::with_dir(initial.undo_dir()),
+        exe_tmp.path(),
+        "old.txt",
+        "new.txt",
+    );
 
     // Switch Standard -> Portable
     let portable = initial.switch_mode(StorageMode::Portable, &cfg).unwrap();
     assert!(portable.is_portable());
     assert!(exe_tmp.path().join(PORTABLE_MARKER_FILE).is_file());
-    assert!(portable.config_path().is_file());
     let loaded_portable = AppConfig::load_from(&portable.config_path());
     assert!(loaded_portable.pair_renaming);
     assert_eq!(loaded_portable.window_width, 1360.0);
 
-    // Undo batch was migrated into `<exe_dir>/data/undo`
     let portable_undo = UndoStore::with_dir(portable.undo_dir());
     assert_eq!(portable_undo.list_batches().unwrap().len(), 1);
-
-    // Next fresh launch auto-detects Portable mode
-    let relaunched = StorageLayout::resolve(
-        Some(exe_tmp.path().to_path_buf()),
-        std_tmp.path().to_path_buf(),
-        false,
+    assert_eq!(
+        resolved_storage_mode(exe_tmp.path(), std_tmp.path()),
+        StorageMode::Portable
     );
-    assert_eq!(relaunched.mode(), StorageMode::Portable);
 
-    // Record a second batch while in Portable mode
-    portable_undo
-        .record_batch(
-            BatchMode::Rename,
-            &[barenamer::core::executor::BatchOperation {
-                src: exe_tmp.path().join("p1.txt"),
-                dst: exe_tmp.path().join("p2.txt"),
-                is_dir: false,
-            }],
-        )
-        .unwrap();
+    record_dummy_undo_batch(&portable_undo, exe_tmp.path(), "p1.txt", "p2.txt");
     assert_eq!(portable_undo.list_batches().unwrap().len(), 2);
 
     // Switch Portable -> Standard
     let back_to_std = portable.switch_mode(StorageMode::Standard, &cfg).unwrap();
     assert_eq!(back_to_std.mode(), StorageMode::Standard);
     assert!(!exe_tmp.path().join(PORTABLE_MARKER_FILE).exists());
-    assert!(!exe_tmp
-        .path()
-        .join(PORTABLE_DATA_DIR_NAME)
-        .join("config.json")
-        .exists());
-    assert!(back_to_std.config_path().is_file());
-    // Both undo batches now exist in Standard undo dir
-    let std_undo_after = UndoStore::with_dir(back_to_std.undo_dir());
-    assert_eq!(std_undo_after.list_batches().unwrap().len(), 2);
-
-    // Next fresh launch auto-detects Standard mode
-    let relaunched_std = StorageLayout::resolve(
-        Some(exe_tmp.path().to_path_buf()),
-        std_tmp.path().to_path_buf(),
-        false,
+    assert!(
+        !exe_tmp
+            .path()
+            .join(PORTABLE_DATA_DIR_NAME)
+            .join("config.json")
+            .exists()
     );
-    assert_eq!(relaunched_std.mode(), StorageMode::Standard);
+    assert!(back_to_std.config_path().is_file());
+    assert_eq!(
+        UndoStore::with_dir(back_to_std.undo_dir())
+            .list_batches()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        resolved_storage_mode(exe_tmp.path(), std_tmp.path()),
+        StorageMode::Standard
+    );
 }
 
 #[test]
-fn test_enhanced_regex_backreferences_case_modifiers_and_inspector() {
+fn test_enhanced_regex_backreferences_and_case_modifiers() {
     let mut dirs = DirPool::new();
     let d = dirs.intern(Path::new(r"C:\Media"));
     let entries = vec![
@@ -416,7 +415,6 @@ fn test_enhanced_regex_backreferences_case_modifiers_and_inspector() {
         FileEntry::new(1, d, "img-0042_edit.jpg", false, 10, 0, 0),
     ];
 
-    // 1. Classic \1 / \2 backreferences + inline ${1:title} / ${2:upper} case transforms
     let nodes = vec![MethodNode::new(
         1,
         RenameMethod::Replace {
@@ -429,9 +427,9 @@ fn test_enhanced_regex_backreferences_case_modifiers_and_inspector() {
             apply_to: ApplyTo::Name,
         },
     )];
-    let compiled = CompiledPipeline::compile(&nodes).unwrap();
     let mut cache = MetadataCache::new();
-    let out = compiled
+    let out = CompiledPipeline::compile(&nodes)
+        .unwrap()
         .evaluate_batch(&entries, &dirs, &mut cache, None)
         .unwrap();
     assert_eq!(
@@ -439,7 +437,27 @@ fn test_enhanced_regex_backreferences_case_modifiers_and_inspector() {
         Some("Song_Name [artist_one].mp3")
     );
 
-    // 2. Named capture group + :upper transform + live RegexMatchInspection
+    let list_nodes = vec![MethodNode::new(
+        2,
+        RenameMethod::ListReplace {
+            pairs: vec![ReplacePair {
+                find: r"^([a-z]+)-(\d+).*".into(),
+                replace_with: r"\1_<Inc Nr:1:1:2>_\2".into(),
+            }],
+            case_sensitive: false,
+            is_regex: true,
+            apply_to: ApplyTo::Name,
+        },
+    )];
+    let list_out = CompiledPipeline::compile(&list_nodes)
+        .unwrap()
+        .evaluate_batch(&entries, &dirs, &mut cache, None)
+        .unwrap();
+    assert_eq!(list_out[1].new_name.as_deref(), Some("img_02_0042.jpg"));
+}
+
+#[test]
+fn test_regex_live_inspector_and_error_formatting() {
     let insp = inspect_regex_match(
         r"^(?P<prefix>[a-z]+)-(\d+)_.*$",
         "${prefix:upper}_$2",
@@ -456,30 +474,10 @@ fn test_enhanced_regex_backreferences_case_modifiers_and_inspector() {
     assert_eq!(insp.captures[1].value, "img");
     assert_eq!(insp.captures[2].value, "0042");
 
-    // 3. Invalid regex produces clean single-line Traditional Chinese error
-    let err_msg = inspect_regex_match("([unclosed", "$1", false, ReplaceOccurrence::All, "abc")
-        .unwrap_err();
+    let err_msg =
+        inspect_regex_match("([unclosed", "$1", false, ReplaceOccurrence::All, "abc").unwrap_err();
     assert!(err_msg.starts_with("正則語法錯誤："));
     assert!(!err_msg.contains('\n'));
-
-    // 4. ListReplace supports <Tag> and \1 regex backreferences
-    let list_nodes = vec![MethodNode::new(
-        2,
-        RenameMethod::ListReplace {
-            pairs: vec![ReplacePair {
-                find: r"^([a-z]+)-(\d+).*".into(),
-                replace_with: r"\1_<Inc Nr:1:1:2>_\2".into(),
-            }],
-            case_sensitive: false,
-            is_regex: true,
-            apply_to: ApplyTo::Name,
-        },
-    )];
-    let list_compiled = CompiledPipeline::compile(&list_nodes).unwrap();
-    let list_out = list_compiled
-        .evaluate_batch(&entries, &dirs, &mut cache, None)
-        .unwrap();
-    assert_eq!(list_out[1].new_name.as_deref(), Some("img_02_0042.jpg"));
 }
 
 #[test]
@@ -495,7 +493,7 @@ fn test_name_list_method_and_manual_overrides() {
     let nodes = vec![MethodNode::new(
         1,
         RenameMethod::NameList {
-            lines: vec!["第01集 開端".into(), "".into(), "第03集 重逢".into()],
+            lines: vec!["第01集 開端".into(), String::new(), "第03集 重逢".into()],
             apply_to: ApplyTo::Name,
         },
     )];
@@ -549,7 +547,7 @@ fn test_named_preset_library_crud_and_portable_migration() {
 
     // Delete saved preset cleanly
     delete_saved_preset(&portable.presets_dir(), &portable_presets[0].path).unwrap();
-    assert!(list_saved_presets(&portable.presets_dir()).is_empty());
+    assert_eq!(list_saved_presets(&portable.presets_dir()).len(), 0);
 }
 
 #[test]
@@ -562,7 +560,7 @@ fn test_wildcard_mode_dot_star_no_double_replace_and_ext_leading_dot() {
     ];
     let mut cache = MetadataCache::new();
 
-    // 1. Wildcard `*` -> `.zip` on Extension: works cleanly, strips leading dot, never outputs `zipzip` or `..zip`!
+    // 1. Wildcard `*` -> `.zip` on Extension: strips leading dot, never outputs `zipzip` or `..zip`
     let wc_nodes = vec![MethodNode::new(
         1,
         RenameMethod::Replace {
@@ -575,8 +573,8 @@ fn test_wildcard_mode_dot_star_no_double_replace_and_ext_leading_dot() {
             apply_to: ApplyTo::Extension,
         },
     )];
-    let wc_compiled = CompiledPipeline::compile(&wc_nodes).unwrap();
-    let wc_out = wc_compiled
+    let wc_out = CompiledPipeline::compile(&wc_nodes)
+        .unwrap()
         .evaluate_batch(&entries, &dirs, &mut cache, None)
         .unwrap();
     assert_eq!(wc_out[0].new_name.as_deref(), Some("pack1.zip"));
@@ -595,20 +593,23 @@ fn test_wildcard_mode_dot_star_no_double_replace_and_ext_leading_dot() {
             apply_to: ApplyTo::Extension,
         },
     )];
-    let re_compiled = CompiledPipeline::compile(&re_nodes).unwrap();
-    let re_out = re_compiled
+    let re_out = CompiledPipeline::compile(&re_nodes)
+        .unwrap()
         .evaluate_batch(&entries, &dirs, &mut cache, None)
         .unwrap();
     assert_eq!(re_out[0].new_name.as_deref(), Some("pack1.zip"));
     assert_eq!(re_out[1].new_name.as_deref(), Some("pack2.zip"));
+}
 
-    // 3. Bare `*` in Regex gives a helpful Traditional Chinese tip mentioning Wildcard / `.+`
-    let bad_err = inspect_regex_match("*", "zip", false, ReplaceOccurrence::All, "rar")
-        .unwrap_err();
+#[test]
+fn test_wildcard_question_mark_and_bare_star_regex_hint() {
+    let bad_err =
+        inspect_regex_match("*", "zip", false, ReplaceOccurrence::All, "rar").unwrap_err();
     assert!(bad_err.contains("萬用字元"));
     assert!(bad_err.contains(".+"));
 
-    // 4. Wildcard `?` single-char match in RemovePattern
+    let mut dirs = DirPool::new();
+    let d = dirs.intern(Path::new(r"C:\Archives"));
     let q_entries = vec![FileEntry::new(0, d, "IMG_001_final.jpg", false, 10, 0, 0)];
     let q_nodes = vec![MethodNode::new(
         3,
@@ -620,6 +621,7 @@ fn test_wildcard_mode_dot_star_no_double_replace_and_ext_leading_dot() {
             apply_to: ApplyTo::Name,
         },
     )];
+    let mut cache = MetadataCache::new();
     let q_out = CompiledPipeline::compile(&q_nodes)
         .unwrap()
         .evaluate_batch(&q_entries, &dirs, &mut cache, None)
@@ -628,19 +630,21 @@ fn test_wildcard_mode_dot_star_no_double_replace_and_ext_leading_dot() {
 }
 
 #[test]
-fn test_updater_semver_json_sha256_url_guard_and_atomic_swap() {
-    // 1. SemVer parsing & ordering
+fn test_updater_semver_url_guard_and_json_parsing() {
     assert!(SemVer::parse("v0.3.0").unwrap() < SemVer::parse("v0.4.0").unwrap());
     assert!(SemVer::parse("0.3.0").unwrap() < SemVer::parse("0.3.1").unwrap());
     assert_eq!(SemVer::parse("v0.3.0"), SemVer::parse("0.3.0"));
     assert!(SemVer::parse("not-a-version").is_none());
 
-    // 2. HTTPS & GitHub host allowlist
-    assert!(validate_https_github_url("https://github.com/D9521/BaRenamer/releases/download/v0.4.0/BaRenamer.exe").is_ok());
+    assert!(
+        validate_https_github_url(
+            "https://github.com/D9521/BaRenamer/releases/download/v0.4.0/BaRenamer.exe"
+        )
+        .is_ok()
+    );
     assert!(validate_https_github_url("http://github.com/D9521/BaRenamer/releases").is_err());
     assert!(validate_https_github_url("https://evil.example.com/BaRenamer.exe").is_err());
 
-    // 3. GitHub Releases JSON parsing
     let sample_json = r#"{
         "tag_name": "v0.4.0",
         "html_url": "https://github.com/D9521/BaRenamer/releases/tag/v0.4.0",
@@ -669,16 +673,17 @@ fn test_updater_semver_json_sha256_url_guard_and_atomic_swap() {
             assert!(info.sha256sums_url.is_some());
             assert_eq!(info.notes, "新增自動更新功能");
         }
-        other => panic!("expected Available, got {other:?}"),
+        other @ UpdateCheckResult::UpToDate { .. } => panic!("expected Available, got {other:?}"),
     }
 
-    // Same or newer local version -> UpToDate
     assert!(matches!(
         parse_github_release_json(sample_json, "0.4.0").unwrap(),
         UpdateCheckResult::UpToDate { .. }
     ));
+}
 
-    // 4. SHA-256 parsing & file hashing
+#[test]
+fn test_updater_sha256_hashing_and_atomic_swap() {
     let tmp = tempdir().unwrap();
     let exe_path = tmp.path().join("BaRenamer.exe");
     let staged_path = staging_exe_path(&exe_path);
@@ -694,10 +699,12 @@ fn test_updater_semver_json_sha256_url_guard_and_atomic_swap() {
         Some(actual_sha.as_str())
     );
 
-    // 5. Atomic executable swap & cleanup
     apply_staged_executable(&exe_path, &staged_path).unwrap();
     assert_eq!(fs::read(&exe_path).unwrap(), b"NEW_BINARY_V4");
-    assert_eq!(fs::read(backup_exe_path(&exe_path)).unwrap(), b"OLD_BINARY_V3");
+    assert_eq!(
+        fs::read(backup_exe_path(&exe_path)).unwrap(),
+        b"OLD_BINARY_V3"
+    );
     assert!(!staged_path.exists());
 
     cleanup_update_artifacts(&exe_path);
@@ -738,7 +745,10 @@ fn test_live_github_winhttp_check_and_verified_download() {
         last_done = done;
     })
     .expect("live GitHub download + SHA-256 verification must succeed");
-    println!("Downloaded & SHA-256 verified {last_done} bytes -> {}", staged.display());
+    println!(
+        "Downloaded & SHA-256 verified {last_done} bytes -> {}",
+        staged.display()
+    );
     assert!(staged.is_file());
     assert!(last_done > 5_000_000);
 }

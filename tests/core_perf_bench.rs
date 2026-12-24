@@ -23,7 +23,7 @@ fn generate_entries(count: usize, num_dirs: usize) -> (DirPool, Vec<FileEntry>) 
         let dir_id = dir_ids[i % num_dirs];
         let name = format!("DSC_{i:06}_Vacation_Photo.JPG");
         entries.push(FileEntry::new(
-            i as u32,
+            u32::try_from(i).unwrap(),
             dir_id,
             name,
             false,

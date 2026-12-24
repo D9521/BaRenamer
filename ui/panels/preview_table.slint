@@ -3,8 +3,9 @@
 
 import { ListView } from "std-widgets.slint";
 import { BaTokens } from "../tokens.slint";
-import { ExtChipItem, PreviewRowData } from "../types.slint";
+import { DiffSpanItem, ExtChipItem, PreviewRowData } from "../types.slint";
 import {
+    BaArrowRightIcon,
     BaCheckbox,
     BaChevronIcon,
     BaFlatButton,
@@ -68,12 +69,14 @@ export component PreviewTablePanel inherits Rectangle {
     in property <bool> sort-asc: true;
     in property <int> selected-row: -1;
 
-    // Full untruncated detail for the selected row
+    // Full untruncated detail + character-level diff spans for the selected row
     in property <string> inspector-orig: "";
     in property <string> inspector-new: "";
     in property <string> inspector-dir: "";
     in property <string> inspector-meta: "";
     in property <bool> inspector-manual: false;
+    in property <[DiffSpanItem]> inspector-diff-orig;
+    in property <[DiffSpanItem]> inspector-diff-new;
 
     // Context menu popup state
     in-out property <bool> ctx-menu-open: false;
@@ -86,6 +89,9 @@ export component PreviewTablePanel inherits Rectangle {
     callback select-all();
     callback deselect-all();
     callback invert-selection();
+    callback open-batch-select();
+    callback reverse-list-order();
+    callback shuffle-list-order();
     callback remove-selected-row();
     callback remove-unchanged-rows();
     callback move-selected-up();
@@ -117,9 +123,12 @@ export component PreviewTablePanel inherits Rectangle {
             spacing: 6px;
             alignment: stretch;
 
-            BaSectionBadge {
-                text: "即時預覽";
-                width: 86px;
+            VerticalLayout {
+                alignment: center;
+                BaSectionBadge {
+                    text: "即時預覽";
+                    width: 86px;
+                }
             }
 
             filter-input := BaInput {
@@ -150,20 +159,26 @@ export component PreviewTablePanel inherits Rectangle {
             }
         }
 
-        // Compact Row Operations Toolbar (right-aligned Open Location!)
+        // Compact Row Operations Toolbar (fits cleanly >= 960px with zero overflow)
         HorizontalLayout {
-            spacing: 4px;
+            spacing: 3px;
 
-            BaFlatButton { text: "全勾選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.select-all(); } }
-            BaFlatButton { text: "全取消"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.deselect-all(); } }
-            BaFlatButton { text: "反選勾選"; height: 24px; font-size: 11px; enabled: root.visible-files > 0; clicked => { root.invert-selection(); } }
+            BaFlatButton { text: "全選"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.visible-files > 0; clicked => { root.select-all(); } }
+            BaFlatButton { text: "全消"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.visible-files > 0; clicked => { root.deselect-all(); } }
+            BaFlatButton { text: "反選"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.visible-files > 0; clicked => { root.invert-selection(); } }
+            BaFlatButton { text: "條件勾選"; height: 24px; font-size: 11px; pad-x: 6px; variant: 1; enabled: root.total-files > 0; clicked => { root.open-batch-select(); } }
 
             Rectangle { width: 1px; background: BaTokens.line; }
 
-            BaFlatButton { text: "上移"; height: 24px; font-size: 11px; enabled: root.selected-row > 0; clicked => { root.move-selected-up(); } }
-            BaFlatButton { text: "下移"; height: 24px; font-size: 11px; enabled: root.selected-row >= 0 && root.selected-row + 1 < root.visible-files; clicked => { root.move-selected-down(); } }
-            BaFlatButton { text: "移除此列"; height: 24px; font-size: 11px; enabled: root.selected-row >= 0; clicked => { root.remove-selected-row(); } }
-            BaFlatButton { text: "清無變更"; height: 24px; font-size: 11px; enabled: root.total-files > 0; clicked => { root.remove-unchanged-rows(); } }
+            BaFlatButton { text: "上移"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.selected-row > 0; clicked => { root.move-selected-up(); } }
+            BaFlatButton { text: "下移"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.selected-row >= 0 && root.selected-row + 1 < root.visible-files; clicked => { root.move-selected-down(); } }
+            BaFlatButton { text: "反轉"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.total-files >= 2; clicked => { root.reverse-list-order(); } }
+            BaFlatButton { text: "打亂"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.total-files >= 2; clicked => { root.shuffle-list-order(); } }
+
+            Rectangle { width: 1px; background: BaTokens.line; }
+
+            BaFlatButton { text: "移除"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.selected-row >= 0; clicked => { root.remove-selected-row(); } }
+            BaFlatButton { text: "清無變更"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.total-files > 0; clicked => { root.remove-unchanged-rows(); } }
 
             Rectangle { horizontal-stretch: 1; background: transparent; }
 
@@ -171,14 +186,16 @@ export component PreviewTablePanel inherits Rectangle {
                 text: "刷新";
                 height: 24px;
                 font-size: 11px;
+                pad-x: 6px;
                 variant: 0;
                 enabled: root.total-files > 0;
                 clicked => { root.refresh-disk(); }
             }
             BaFlatButton {
-                text: "開啟位置";
+                text: "位置";
                 height: 24px;
                 font-size: 11px;
+                pad-x: 6px;
                 variant: 1;
                 enabled: root.selected-row >= 0;
                 clicked => { root.reveal-selected-in-explorer(); }
@@ -552,9 +569,10 @@ export component PreviewTablePanel inherits Rectangle {
                 spacing: 5px;
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 6px;
+                    height: 22px;
                     Text {
-                        text: root.inspector-manual ? "手動名：" : "原名稱：";
+                        text: root.inspector-manual ? "手動名：" : "差異：";
                         font-family: BaTokens.font-ui;
                         font-size: 11px;
                         font-weight: 700;
@@ -562,32 +580,69 @@ export component PreviewTablePanel inherits Rectangle {
                         width: 48px;
                         vertical-alignment: center;
                     }
-                    Text {
+                    Rectangle {
                         horizontal-stretch: 1;
-                        text: root.inspector-orig;
-                        font-family: BaTokens.font-mono;
-                        font-size: 11.5px;
-                        color: BaTokens.ink;
-                        vertical-alignment: center;
-                        overflow: elide;
+                        height: 22px;
+                        clip: true;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 0px;
+                            for sp in root.inspector-diff-orig : Rectangle {
+                                height: 20px;
+                                y: 1px;
+                                border-radius: 2px;
+                                background: sp.kind == 1 ? #FEE2E2 : transparent;
+                                HorizontalLayout {
+                                    padding-left: sp.kind == 1 ? 2px : 0px;
+                                    padding-right: sp.kind == 1 ? 2px : 0px;
+                                    Text {
+                                        text: sp.text;
+                                        font-family: BaTokens.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: sp.kind == 1 ? 700 : 400;
+                                        color: sp.kind == 1 ? #B91C1C : BaTokens.ink;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Text {
-                        text: "→";
-                        font-family: BaTokens.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 700;
-                        color: BaTokens.icon;
-                        vertical-alignment: center;
+                    Rectangle {
+                        width: 14px;
+                        BaArrowRightIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: BaTokens.icon;
+                        }
                     }
-                    Text {
+                    Rectangle {
                         horizontal-stretch: 1;
-                        text: root.inspector-new;
-                        font-family: BaTokens.font-mono;
-                        font-size: 11.5px;
-                        font-weight: 700;
-                        color: root.inspector-orig != root.inspector-new ? BaTokens.status-ready-fg : BaTokens.muted;
-                        vertical-alignment: center;
-                        overflow: elide;
+                        height: 22px;
+                        clip: true;
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 0px;
+                            for sp in root.inspector-diff-new : Rectangle {
+                                height: 20px;
+                                y: 1px;
+                                border-radius: 2px;
+                                background: sp.kind == 2 ? #D1FAE5 : transparent;
+                                HorizontalLayout {
+                                    padding-left: sp.kind == 2 ? 2px : 0px;
+                                    padding-right: sp.kind == 2 ? 2px : 0px;
+                                    Text {
+                                        text: sp.text;
+                                        font-family: BaTokens.font-mono;
+                                        font-size: 11.5px;
+                                        font-weight: sp.kind == 2 ? 700 : 600;
+                                        color: sp.kind == 2
+                                            ? #047857
+                                            : (root.inspector-orig != root.inspector-new ? BaTokens.status-ready-fg : BaTokens.muted);
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
