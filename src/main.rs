@@ -23,9 +23,9 @@ pub use slint_generated::*;
 mod app;
 mod ui_bridge;
 
-use app::callbacks_system::dispatch_update_check;
+use app::callbacks_update::dispatch_update_check;
 use app::mem_audit::schedule_memory_audit;
-use app::state::{AppState, enqueue_coalesced_paths};
+use app::state::{AppState, UpdateActivity, enqueue_coalesced_paths};
 use app::worker_events::handle_worker_event;
 use app::{
     clear_ui_state, current_ui_state, invoke_with_window_and_state, set_ui_state,
@@ -36,22 +36,24 @@ use barenamer::core::config::{AppConfig, StorageLayout};
 use barenamer::core::model::{BatchMode, ConflictPolicy};
 use barenamer::core::pipeline::PipelineHistory;
 use barenamer::core::shell_ext::{
-    refresh_context_menu_if_registered, register_context_menu, unregister_context_menu,
+    normalize_shell_arg_path, refresh_context_menu_if_registered, register_context_menu,
+    unregister_context_menu,
 };
 use barenamer::core::undo::UndoStore;
 use barenamer::core::updater::{CURRENT_VERSION, cleanup_update_artifacts};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 use std::cell::RefCell;
 use std::error::Error;
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use ui_bridge::drag_drop::{apply_saved_window_geometry, attach_window_hooks};
 use ui_bridge::method_mapper::{build_regex_recipes, build_tag_catalog_for_category};
-use ui_bridge::single_instance::{InstanceRole, acquire_or_forward, start_ipc_listener};
+use ui_bridge::single_instance::{
+    InstanceRole, IpcListenerGuard, IpcServer, acquire_or_forward, start_ipc_listener,
+};
 use ui_bridge::table_model::{PreviewTableModel, TableStore};
 use ui_bridge::worker::BackgroundWorker;
 
@@ -91,7 +93,7 @@ impl CliAction {
         } else {
             args.iter()
                 .filter(|a| !a.starts_with("--"))
-                .map(PathBuf::from)
+                .map(|a| normalize_shell_arg_path(a))
                 .collect()
         };
         Self::Run(RunConfig {
@@ -103,59 +105,70 @@ impl CliAction {
     }
 }
 
+enum IpcDeliveryState {
+    Buffering(Vec<PathBuf>),
+    Live(Weak<AppWindow>),
+}
+
 struct IpcBridge {
-    early_buffer: Arc<Mutex<Vec<PathBuf>>>,
-    ui_ready: Arc<AtomicBool>,
-    weak_slot: Arc<Mutex<Option<Weak<AppWindow>>>>,
+    delivery: Arc<Mutex<IpcDeliveryState>>,
+    guard: Option<IpcListenerGuard>,
 }
 
 impl IpcBridge {
-    fn start(listener: Option<TcpListener>) -> Self {
-        let bridge = Self {
-            early_buffer: Arc::new(Mutex::new(Vec::new())),
-            ui_ready: Arc::new(AtomicBool::new(false)),
-            weak_slot: Arc::new(Mutex::new(None)),
-        };
-        if let Some(listener) = listener {
-            let early_buf = Arc::clone(&bridge.early_buffer);
-            let ready_flag = Arc::clone(&bridge.ui_ready);
-            let weak_holder = Arc::clone(&bridge.weak_slot);
-            start_ipc_listener(listener, move |paths| {
-                if !ready_flag.load(Ordering::Acquire) {
-                    if let Ok(mut buf) = early_buf.lock() {
-                        buf.extend(paths);
-                    }
-                    return;
-                }
-                let weak_opt = weak_holder.lock().ok().and_then(|g| g.clone());
-                drop(slint::invoke_from_event_loop(move || {
-                    let Some(st) = current_ui_state() else { return };
-                    if let Some(window) = weak_opt.as_ref().and_then(Weak::upgrade) {
-                        st.borrow().show_toast(
-                            &window,
-                            format!("已從右鍵選單接收 {} 個項目", paths.len()),
-                        );
-                    }
-                    enqueue_coalesced_paths(&st, paths);
-                }));
-            });
-        }
-        bridge
+    fn start(server: Option<IpcServer>) -> Self {
+        let delivery = Arc::new(Mutex::new(IpcDeliveryState::Buffering(Vec::new())));
+        let guard = server.map(|srv| {
+            let delivery_worker = Arc::clone(&delivery);
+            start_ipc_listener(srv, move |paths| {
+                dispatch_ipc_paths(&delivery_worker, paths);
+            })
+        });
+        Self { delivery, guard }
     }
 
-    fn bind_window(&self, weak: Weak<AppWindow>) {
-        if let Ok(mut slot) = self.weak_slot.lock() {
-            *slot = Some(weak);
-        }
-    }
-
-    fn flush_initial_paths(&self, mut startup_paths: Vec<PathBuf>) -> Vec<PathBuf> {
-        self.ui_ready.store(true, Ordering::Release);
-        if let Ok(mut buf) = self.early_buffer.lock() {
-            startup_paths.append(&mut *buf);
+    /// Atomically transitions IPC delivery from startup buffering to live UI dispatch,
+    /// returning all startup + early-IPC paths with zero lost-path race window.
+    fn activate_and_drain_initial_paths(
+        &self,
+        weak: Weak<AppWindow>,
+        mut startup_paths: Vec<PathBuf>,
+    ) -> Vec<PathBuf> {
+        if let Ok(mut state) = self.delivery.lock() {
+            let prev = std::mem::replace(&mut *state, IpcDeliveryState::Live(weak));
+            if let IpcDeliveryState::Buffering(mut early) = prev {
+                startup_paths.append(&mut early);
+            }
         }
         startup_paths
     }
+
+    fn take_guard(&mut self) -> Option<IpcListenerGuard> {
+        self.guard.take()
+    }
+}
+
+fn dispatch_ipc_paths(delivery: &Mutex<IpcDeliveryState>, paths: Vec<PathBuf>) {
+    let weak = {
+        let Ok(mut state) = delivery.lock() else {
+            return;
+        };
+        match &mut *state {
+            IpcDeliveryState::Buffering(buf) => {
+                buf.extend(paths);
+                return;
+            }
+            IpcDeliveryState::Live(w) => w.clone(),
+        }
+    };
+    drop(slint::invoke_from_event_loop(move || {
+        let Some(st) = current_ui_state() else { return };
+        if let Some(window) = weak.upgrade() {
+            st.borrow()
+                .show_toast(&window, format!("已從右鍵選單接收 {} 個項目", paths.len()));
+        }
+        enqueue_coalesced_paths(&st, paths);
+    }));
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -164,22 +177,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let is_audit_mode = run_cfg.audit_report_path.is_some();
-    let ipc_listener = if is_audit_mode {
-        None
-    } else {
-        match acquire_or_forward(&run_cfg.startup_paths, run_cfg.is_post_update_relaunch) {
-            InstanceRole::Primary(listener) => Some(listener),
-            InstanceRole::ForwardedToExisting => return Ok(()),
-        }
+    let InstanceRole::Primary(ipc_server) = acquire_primary_ipc(&run_cfg, is_audit_mode) else {
+        return Ok(());
     };
 
     // Start accepting IPC paths BEFORE Slint initializes so Explorer multi-select launches never drop a path.
-    let ipc = IpcBridge::start(ipc_listener);
-
-    if !is_audit_mode && let Ok(exe) = std::env::current_exe() {
-        cleanup_update_artifacts(&exe);
-        refresh_context_menu_if_registered(&exe);
-    }
+    let mut ipc = IpcBridge::start(ipc_server);
+    run_startup_housekeeping(is_audit_mode);
 
     let storage = StorageLayout::detect_runtime(run_cfg.force_portable);
     let config = if is_audit_mode {
@@ -189,18 +193,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
 
     let app = AppWindow::new()?;
-    ipc.bind_window(app.as_weak());
-
-    let state = initialize_app_state(&app, storage, config)?;
+    let state = initialize_app_state(&app, storage, config, is_audit_mode, ipc.take_guard())?;
     set_ui_state(Rc::clone(&state));
     wire_all_callbacks(&app, &state);
     attach_app_window_hooks(&app, &state, is_audit_mode);
 
-    let initial_paths = ipc.flush_initial_paths(run_cfg.startup_paths);
+    let initial_paths = ipc.activate_and_drain_initial_paths(app.as_weak(), run_cfg.startup_paths);
     if !initial_paths.is_empty() {
         enqueue_coalesced_paths(&state, initial_paths);
     }
-
     if run_cfg.is_post_update_relaunch {
         state
             .borrow()
@@ -213,28 +214,51 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|report_path| schedule_memory_audit(&app, Rc::clone(&state), report_path));
 
     app.run()?;
-
-    if !is_audit_mode {
-        state.borrow_mut().persist_config();
-    }
-    clear_ui_state();
+    shutdown_app(&state);
     Ok(())
+}
+
+fn acquire_primary_ipc(run_cfg: &RunConfig, is_audit_mode: bool) -> InstanceRole {
+    if is_audit_mode {
+        return InstanceRole::Primary(None);
+    }
+    acquire_or_forward(&run_cfg.startup_paths, run_cfg.is_post_update_relaunch)
+}
+
+fn run_startup_housekeeping(is_audit_mode: bool) {
+    if !is_audit_mode && let Ok(exe) = std::env::current_exe() {
+        cleanup_update_artifacts(&exe);
+        refresh_context_menu_if_registered(&exe);
+    }
+}
+
+fn shutdown_app(state: &Rc<RefCell<AppState>>) {
+    // Clean, single-write shutdown sequence: persist once (if changed), stop IPC, join worker.
+    {
+        let mut s = state.borrow_mut();
+        s.persist_config_now();
+        s.shutdown_ipc();
+    }
+    let worker = Rc::clone(&state.borrow().worker);
+    clear_ui_state();
+    worker.shutdown();
 }
 
 fn initialize_app_state(
     app: &AppWindow,
     storage: StorageLayout,
     config: AppConfig,
+    is_audit_mode: bool,
+    ipc_guard: Option<IpcListenerGuard>,
 ) -> Result<Rc<RefCell<AppState>>, Box<dyn Error>> {
     app.set_portable_mode(storage.is_portable());
     let (_, _, saved_left) = config.sanitized_dimensions();
     app.set_left_panel_width(saved_left);
     apply_saved_window_geometry(app, &config);
 
-    let store = Rc::new(RefCell::new(TableStore {
-        natural_sort: config.natural_sort,
-        ..Default::default()
-    }));
+    let store = Rc::new(RefCell::new(TableStore::with_natural_sort(
+        config.natural_sort,
+    )));
     let table_model = Rc::new(PreviewTableModel::new(Rc::clone(&store)));
     let methods_model = Rc::new(VecModel::<MethodCardData>::default());
 
@@ -252,14 +276,17 @@ fn initialize_app_state(
         });
     })?);
 
-    let state = Rc::new(RefCell::new(build_initial_app_state(
+    let state = Rc::new(RefCell::new(build_initial_app_state(AppStateInit {
         storage,
         config,
         store,
         table_model,
         methods_model,
         worker,
-    )));
+        is_audit_mode,
+        ipc_guard,
+        window_weak: app.as_weak(),
+    })));
     {
         let s = state.borrow();
         s.sync_methods_to_ui();
@@ -268,16 +295,21 @@ fn initialize_app_state(
     Ok(state)
 }
 
-fn build_initial_app_state(
+struct AppStateInit {
     storage: StorageLayout,
     config: AppConfig,
     store: Rc<RefCell<TableStore>>,
     table_model: Rc<PreviewTableModel>,
     methods_model: Rc<VecModel<MethodCardData>>,
     worker: Rc<BackgroundWorker>,
-) -> AppState {
-    let restored_methods = if config.restore_last_pipeline {
-        config.last_methods.clone()
+    is_audit_mode: bool,
+    ipc_guard: Option<IpcListenerGuard>,
+    window_weak: Weak<AppWindow>,
+}
+
+fn build_initial_app_state(init: AppStateInit) -> AppState {
+    let restored_methods = if init.config.restore_last_pipeline {
+        init.config.last_methods.clone()
     } else {
         Vec::new()
     };
@@ -287,15 +319,17 @@ fn build_initial_app_state(
         .max()
         .unwrap_or(0)
         .saturating_add(1);
-    let undo_store = UndoStore::with_dir(storage.undo_dir())
-        .with_limits(config.undo_max_batches, config.undo_retention_days);
+    let undo_store = UndoStore::with_dir(init.storage.undo_dir()).with_limits(
+        init.config.undo_max_batches,
+        init.config.undo_retention_days,
+    );
 
     AppState {
-        storage,
-        config,
-        store,
-        table_model,
-        methods_model,
+        storage: init.storage,
+        config: init.config,
+        store: init.store,
+        table_model: init.table_model,
+        methods_model: init.methods_model,
         methods: restored_methods,
         pipeline_history: PipelineHistory::default(),
         last_text_edit_key: None,
@@ -316,12 +350,18 @@ fn build_initial_app_state(
         pending_import_paths: Vec::new(),
         import_coalesce_timer: Timer::default(),
         toast_timer: Timer::default(),
+        config_save_timer: Timer::default(),
+        idle_trim_timer: Timer::default(),
+        config_dirty: false,
+        is_audit_mode: init.is_audit_mode,
         available_update: None,
-        update_check_in_flight: false,
+        update_activity: UpdateActivity::Idle,
         update_cancel_flag: Arc::new(AtomicBool::new(false)),
         batch_cancel_flag: Arc::new(AtomicBool::new(false)),
         last_failed_src_paths: Vec::new(),
-        worker,
+        worker: init.worker,
+        ipc_guard: init.ipc_guard,
+        window_weak: init.window_weak,
     }
 }
 
@@ -393,7 +433,10 @@ fn attach_parent_console_if_windows() {}
 fn attach_app_window_hooks(app: &AppWindow, state: &Rc<RefCell<AppState>>, is_audit: bool) {
     let st_drop = Rc::clone(state);
     let st_geom = Rc::clone(state);
+    let st_min = Rc::clone(state);
     let st_close = Rc::clone(state);
+    let weak_min = app.as_weak();
+    let weak_close = app.as_weak();
     attach_window_hooks(
         app,
         move |path| enqueue_coalesced_paths(&st_drop, vec![path]),
@@ -416,9 +459,19 @@ fn attach_app_window_hooks(app: &AppWindow, state: &Rc<RefCell<AppState>>, is_au
             }
         },
         move || {
-            if !is_audit {
-                st_close.borrow_mut().persist_config();
+            let win = weak_min.upgrade();
+            st_min.borrow_mut().trim_idle_caches(win.as_ref());
+        },
+        move || {
+            if let Some(w) = weak_close.upgrade()
+                && w.get_is_busy()
+            {
+                st_close
+                    .borrow()
+                    .show_toast(&w, "批處理或還原正在進行中，請先取消或等待完成後再關閉視窗");
+                return false;
             }
+            true
         },
     );
 }

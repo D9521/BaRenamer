@@ -16,14 +16,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// Measures idle RAM, 10k load + preview, 50k load + preview, and post-clear RAM drop,
-/// writing exact metrics to `report_path` and closing cleanly.
+/// Measures idle private commit bytes, 10k load + preview, 50k load + preview, and post-clear
+/// memory drop, writing exact metrics to `report_path` and closing cleanly.
 pub fn schedule_memory_audit(
     app: &AppWindow,
     state: Rc<RefCell<AppState>>,
     report_path: PathBuf,
-) -> Timer {
-    let timer = Timer::default();
+) -> Rc<Timer> {
+    let timer = Rc::new(Timer::default());
+    let timer_cb = Rc::clone(&timer);
     let weak = app.as_weak();
     let audit_step = Rc::new(RefCell::new(0u8));
     let log = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -33,13 +34,13 @@ pub fn schedule_memory_audit(
         let mut st_num = audit_step.borrow_mut();
         match *st_num {
             0 => {
-                let mb = current_private_working_set_mb();
+                let mb = current_private_commit_mb();
                 log.borrow_mut().push(format!("idle_private_mb={mb:.2}"));
                 *st_num = 1;
             }
             1 => {
                 let elapsed = load_simulated_batch(&window, &state, 10_000);
-                let mb = current_private_working_set_mb();
+                let mb = current_private_commit_mb();
                 log.borrow_mut()
                     .push(format!("load_10k_private_mb={mb:.2}"));
                 log.borrow_mut()
@@ -48,7 +49,7 @@ pub fn schedule_memory_audit(
             }
             2 => {
                 let elapsed = load_simulated_batch(&window, &state, 50_000);
-                let mb = current_private_working_set_mb();
+                let mb = current_private_commit_mb();
                 log.borrow_mut()
                     .push(format!("load_50k_private_mb={mb:.2}"));
                 log.borrow_mut()
@@ -64,7 +65,8 @@ pub fn schedule_memory_audit(
                 *st_num = 4;
             }
             _ => {
-                let mb = current_private_working_set_mb();
+                timer_cb.stop();
+                let mb = current_private_commit_mb();
                 log.borrow_mut()
                     .push(format!("after_clear_private_mb={mb:.2}"));
                 drop(std::fs::write(&report_path, log.borrow().join("\n")));
@@ -108,6 +110,7 @@ fn load_simulated_batch(window: &AppWindow, state: &Rc<RefCell<AppState>>, count
             store.dirs = dirs;
             store.entries = entries;
             store.previews = previews;
+            store.invalidate_snapshot();
             store.rebuild_view_indices();
             store.visible_indices.len()
         };
@@ -186,7 +189,7 @@ fn sample_audit_methods() -> Vec<MethodNode> {
     unsafe_code,
     reason = "Windows K32GetProcessMemoryInfo FFI for memory audit"
 )]
-fn current_private_working_set_mb() -> f64 {
+fn current_private_commit_mb() -> f64 {
     #[repr(C)]
     struct ProcessMemoryCountersEx {
         cb: u32,
@@ -242,6 +245,6 @@ fn current_private_working_set_mb() -> f64 {
 }
 
 #[cfg(not(windows))]
-fn current_private_working_set_mb() -> f64 {
+fn current_private_commit_mb() -> f64 {
     0.0
 }

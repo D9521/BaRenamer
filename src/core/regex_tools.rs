@@ -5,7 +5,72 @@
 //! - Live capture-group match inspector for the Regex Helper UI
 
 use crate::core::pipeline::ReplaceOccurrence;
-use regex::{Captures, Regex, RegexBuilder};
+use crate::core::util::push_title_case;
+use regex::{Captures, Match, Regex, RegexBuilder};
+
+/// Hard upper bound (2 MiB) for compiled regex NFA size (prevents compilation memory `DoS`).
+pub const MAX_REGEX_SIZE_BYTES: usize = 2 * 1024 * 1024;
+/// Hard upper bound (2 MiB) for regex runtime DFA cache size.
+pub const MAX_REGEX_DFA_SIZE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Compiles a user-provided regex with tightened NFA and DFA memory ceilings.
+///
+/// # Errors
+/// Returns `regex::Error` if syntax is invalid or exceeds `MAX_REGEX_SIZE_BYTES`.
+pub(crate) fn compile_bounded_regex(
+    pattern: &str,
+    case_sensitive: bool,
+) -> Result<Regex, regex::Error> {
+    RegexBuilder::new(pattern)
+        .case_insensitive(!case_sensitive)
+        .size_limit(MAX_REGEX_SIZE_BYTES)
+        .dfa_size_limit(MAX_REGEX_DFA_SIZE_BYTES)
+        .build()
+}
+
+#[derive(Default)]
+struct EffectiveMatchFilter {
+    last_end: usize,
+    prev_was_non_empty: bool,
+}
+
+impl EffectiveMatchFilter {
+    #[inline]
+    fn accept(&mut self, start: usize, end: usize) -> bool {
+        if start == end && self.prev_was_non_empty && start == self.last_end {
+            self.prev_was_non_empty = false;
+            return false;
+        }
+        self.prev_was_non_empty = end > start;
+        self.last_end = end;
+        true
+    }
+}
+
+/// Visits every match of `re` in `src`, skipping a trailing zero-length match immediately
+/// following a non-empty match (so `.*` matches `"abc"` once instead of twice).
+pub(crate) fn for_each_effective_match<'t>(re: &Regex, src: &'t str, mut f: impl FnMut(Match<'t>)) {
+    let mut filter = EffectiveMatchFilter::default();
+    for m in re.find_iter(src) {
+        if filter.accept(m.start(), m.end()) {
+            f(m);
+        }
+    }
+}
+
+fn for_each_effective_capture<'t>(
+    re: &Regex,
+    src: &'t str,
+    mut f: impl FnMut(Captures<'t>, Match<'t>),
+) {
+    let mut filter = EffectiveMatchFilter::default();
+    for caps in re.captures_iter(src) {
+        let Some(m) = caps.get(0) else { continue };
+        if filter.accept(m.start(), m.end()) {
+            f(caps, m);
+        }
+    }
+}
 
 /// One captured group shown in the Regex Helper live tester.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,26 +149,7 @@ pub fn apply_regex_replace(
     out: &mut String,
 ) {
     match occurrence {
-        ReplaceOccurrence::All => {
-            let mut last_end = 0usize;
-            let mut prev_was_non_empty = false;
-            for caps in re.captures_iter(src) {
-                let Some(m) = caps.get(0) else { continue };
-                if m.start() == m.end() && prev_was_non_empty && m.start() == last_end {
-                    prev_was_non_empty = false;
-                    continue;
-                }
-                if let Some(prefix) = src.get(last_end..m.start()) {
-                    out.push_str(prefix);
-                }
-                expand_regex_captures(&caps, replace_with, out);
-                prev_was_non_empty = m.end() > m.start();
-                last_end = m.end();
-            }
-            if let Some(tail) = src.get(last_end..) {
-                out.push_str(tail);
-            }
-        }
+        ReplaceOccurrence::All => replace_all_regex(src, re, replace_with, out),
         ReplaceOccurrence::First => {
             if let Some(caps) = re.captures(src) {
                 write_single_capture_replace(src, &caps, replace_with, out);
@@ -118,6 +164,20 @@ pub fn apply_regex_replace(
                 out.push_str(src);
             }
         }
+    }
+}
+
+fn replace_all_regex(src: &str, re: &Regex, replace_with: &str, out: &mut String) {
+    let mut last_end = 0usize;
+    for_each_effective_capture(re, src, |caps, m| {
+        if let Some(prefix) = src.get(last_end..m.start()) {
+            out.push_str(prefix);
+        }
+        expand_regex_captures(&caps, replace_with, out);
+        last_end = m.end();
+    });
+    if let Some(tail) = src.get(last_end..) {
+        out.push_str(tail);
     }
 }
 
@@ -144,19 +204,9 @@ fn write_single_capture_replace(
 /// after a non-empty match (matching `ReplaceOccurrence::All` behavior for patterns like `.*`).
 fn last_effective_capture<'t>(re: &Regex, src: &'t str) -> Option<Captures<'t>> {
     let mut last_caps = None;
-    let mut last_end = 0usize;
-    let mut prev_was_non_empty = false;
-
-    for caps in re.captures_iter(src) {
-        let Some(m) = caps.get(0) else { continue };
-        if m.start() == m.end() && prev_was_non_empty && m.start() == last_end {
-            prev_was_non_empty = false;
-            continue;
-        }
-        prev_was_non_empty = m.end() > m.start();
-        last_end = m.end();
+    for_each_effective_capture(re, src, |caps, _| {
         last_caps = Some(caps);
-    }
+    });
     last_caps
 }
 
@@ -288,20 +338,7 @@ fn write_modified_capture(val: &str, modifier: Option<&str>, out: &mut String) {
                 out.extend(ch.to_lowercase());
             }
         }
-        Some("title" | "T") => {
-            let mut new_word = true;
-            for ch in val.chars() {
-                if !ch.is_alphanumeric() {
-                    new_word = true;
-                    out.push(ch);
-                } else if new_word {
-                    out.extend(ch.to_uppercase());
-                    new_word = false;
-                } else {
-                    out.extend(ch.to_lowercase());
-                }
-            }
-        }
+        Some("title" | "T") => push_title_case(val, out),
         _ => out.push_str(val),
     }
 }
@@ -326,10 +363,8 @@ pub fn inspect_regex_match(
         });
     }
 
-    let re = RegexBuilder::new(pattern)
-        .case_insensitive(!case_sensitive)
-        .build()
-        .map_err(|e| format_regex_error_zh(&e))?;
+    let re =
+        compile_bounded_regex(pattern, case_sensitive).map_err(|e| format_regex_error_zh(&e))?;
 
     let match_count = count_effective_matches(&re, sample);
     let mut result_preview = String::with_capacity(sample.len());
@@ -351,17 +386,9 @@ pub fn inspect_regex_match(
 
 fn count_effective_matches(re: &Regex, sample: &str) -> usize {
     let mut count = 0usize;
-    let mut last_end = 0usize;
-    let mut prev_was_non_empty = false;
-    for m in re.find_iter(sample) {
-        if m.start() == m.end() && prev_was_non_empty && m.start() == last_end {
-            prev_was_non_empty = false;
-            continue;
-        }
+    for_each_effective_match(re, sample, |_| {
         count += 1;
-        prev_was_non_empty = m.end() > m.start();
-        last_end = m.end();
-    }
+    });
     count
 }
 

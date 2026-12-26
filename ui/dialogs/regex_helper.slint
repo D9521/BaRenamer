@@ -1,0 +1,314 @@
+// Practical batch-renaming regex recipes + live capture-group tester dialog.
+
+import { ScrollView } from "std-widgets.slint";
+import { BaTokens } from "../tokens.slint";
+import { RegexCaptureRow, RegexRecipeItem } from "../types.slint";
+import {
+    BaDialogFooter,
+    BaDialogHeader,
+    BaErrorBanner,
+    BaFlatButton,
+    BaInput,
+    BaModalFrame,
+    BaSkewButton,
+} from "../components.slint";
+
+export component RegexHelperDialog inherits BaModalFrame {
+    in property <[RegexRecipeItem]> recipes;
+    in-out property <int> active-tab: 0; // 0=Recipes, 1=Live Tester
+    in-out property <string> test-pattern: "";
+    in-out property <string> test-replace: "";
+    in-out property <string> test-sample: "";
+    in property <string> test-result: "";
+    in property <string> test-error: "";
+    in property <int> test-match-count: 0;
+    in property <[RegexCaptureRow]> test-captures;
+
+    callback close();
+    callback apply-recipe(string, string);
+    callback test-inputs-changed(string, string, string);
+    callback apply-tested-regex(string, string);
+
+    dialog-width: 680px;
+    dialog-height: 540px;
+
+    BaDialogHeader {
+        title: "正則表達式助手 (Regex Helper)";
+        close => { root.close(); }
+    }
+
+    VerticalLayout {
+        vertical-stretch: 1;
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            BaFlatButton {
+                horizontal-stretch: 1;
+                height: 30px;
+                text: "常用改名範本（一鍵套用）";
+                active: root.active-tab == 0;
+                clicked => { root.active-tab = 0; }
+            }
+            BaFlatButton {
+                horizontal-stretch: 1;
+                height: 30px;
+                text: "即時捕獲測試（查看 $1 / $2）";
+                active: root.active-tab == 1;
+                clicked => { root.active-tab = 1; }
+            }
+        }
+
+        // Tab 0: Built-in practical regex recipes
+        if root.active-tab == 0 : Rectangle {
+            vertical-stretch: 1;
+            border-radius: BaTokens.radius-md;
+            border-width: 1px;
+            border-color: BaTokens.line;
+            background: BaTokens.paper-bg;
+            clip: true;
+
+            recipe-scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    width: recipe-scroll.visible-width;
+                    alignment: start;
+
+                    for r[idx] in root.recipes : Rectangle {
+                        width: 100%;
+                        height: 64px;
+                        background: mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg;
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: 100%;
+                            height: 1px;
+                            background: #EAF0F4;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 12px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: r.title;
+                                    font-family: BaTokens.font-ui;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    color: BaTokens.navy;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: r.pattern + (r.replace-with != "" ? ("  →  " + r.replace-with) : "  →  (清空)");
+                                    font-family: BaTokens.font-mono;
+                                    font-size: 11px;
+                                    color: BaTokens.status-ready-fg;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: "範例：" + r.example;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: 10.5px;
+                                    color: BaTokens.muted;
+                                    overflow: elide;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                BaFlatButton {
+                                    text: "套用";
+                                    variant: 2;
+                                    height: 28px;
+                                    font-size: 11px;
+                                    clicked => { root.apply-recipe(r.pattern, r.replace-with); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tab 1: Live Capture Group Tester
+        if root.active-tab == 1 : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text { text: "正則規則 (Find)"; font-size: 11px; font-weight: 700; color: BaTokens.muted; font-family: BaTokens.font-ui; }
+                    BaInput {
+                        text <=> root.test-pattern;
+                        placeholder: "例如：^(.+?)[_\\s-]+(\\d+)$";
+                        mono: true;
+                        invalid: root.test-error != "";
+                        edited(t) => { root.test-inputs-changed(t, root.test-replace, root.test-sample); }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text { text: "替換模板（支援 $1 / \\1 / ${1:upper} / ${1:lower}）"; font-size: 11px; font-weight: 700; color: BaTokens.muted; font-family: BaTokens.font-ui; overflow: elide; }
+                    BaInput {
+                        text <=> root.test-replace;
+                        placeholder: "例如：${1:title}_$2";
+                        mono: true;
+                        edited(t) => { root.test-inputs-changed(root.test-pattern, t, root.test-sample); }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 3px;
+                Text { text: "測試檔名（預設帶入目前選取列的主檔名，可自由修改）"; font-size: 11px; font-weight: 700; color: BaTokens.muted; font-family: BaTokens.font-ui; }
+                BaInput {
+                    text <=> root.test-sample;
+                    placeholder: "輸入測試檔名…";
+                    mono: true;
+                    edited(t) => { root.test-inputs-changed(root.test-pattern, root.test-replace, t); }
+                }
+            }
+
+            if root.test-error != "" : BaErrorBanner {
+                text: root.test-error;
+            }
+
+            // Live Result Preview Box
+            Rectangle {
+                border-radius: BaTokens.radius-md;
+                border-width: 1px;
+                border-color: BaTokens.panel-border;
+                background: BaTokens.paper-bg;
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+                    Text {
+                        text: root.test-match-count > 0 ? ("匹配 " + root.test-match-count + " 處 →") : "未匹配 →";
+                        font-family: BaTokens.font-ui;
+                        font-size: 11.5px;
+                        font-weight: 700;
+                        color: root.test-match-count > 0 ? BaTokens.status-ok-fg : BaTokens.muted;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.test-result;
+                        font-family: BaTokens.font-mono;
+                        font-size: 12.5px;
+                        font-weight: 700;
+                        color: BaTokens.status-ready-fg;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Captured Groups Table
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: BaTokens.radius-md;
+                border-width: 1px;
+                border-color: BaTokens.line;
+                background: BaTokens.paper-bg;
+                clip: true;
+
+                if root.test-captures.length == 0 : VerticalLayout {
+                    alignment: center;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    Text {
+                        text: "目前沒有捕獲群組（在正則中用小括號 ( ) 即可分組並在替換欄使用 $1、$2…）";
+                        font-family: BaTokens.font-ui;
+                        font-size: 11.5px;
+                        color: BaTokens.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.test-captures.length > 0 : cap-scroll := ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.visible-width;
+
+                    VerticalLayout {
+                        width: cap-scroll.visible-width;
+                        alignment: start;
+
+                        for cap[i] in root.test-captures : Rectangle {
+                            width: 100%;
+                            height: 30px;
+                            background: mod(i, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                Text {
+                                    width: 120px;
+                                    text: cap.token;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                    color: BaTokens.navy;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: cap.value;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: 11.5px;
+                                    color: BaTokens.ink;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: "語法提示：支援 $1 與 \\1 反向引用，以及 ${1:upper}（大寫）、${1:lower}（小寫）、${1:title}（首字大寫）。";
+            font-family: BaTokens.font-ui;
+            font-size: 11px;
+            color: BaTokens.muted;
+            wrap: word-wrap;
+        }
+    }
+
+    BaDialogFooter {
+        pad-x: 16px;
+        spacing: 10px;
+        Rectangle { horizontal-stretch: 1; background: transparent; }
+        BaFlatButton {
+            text: "關閉";
+            variant: 0;
+            height: 30px;
+            min-width: 72px;
+            clicked => { root.close(); }
+        }
+        if root.active-tab == 1 : BaSkewButton {
+            text: "寫回此規則";
+            variant: 1;
+            width: 120px;
+            height: 30px;
+            enabled: root.test-error == "";
+            clicked => { root.apply-tested-regex(root.test-pattern, root.test-replace); }
+        }
+    }
+}

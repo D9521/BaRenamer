@@ -1,0 +1,273 @@
+// Form input primitives: checkboxes, toggle switches, single/multi-line inputs, and segmented bars.
+
+import { BaTokens } from "../tokens.slint";
+import { BaCloseIcon } from "icons.slint";
+
+// Crisp BA square checkbox with font-independent vector Path checkmark (never vanishes!).
+export component BaCheckbox inherits Rectangle {
+    in property <bool> checked: false;
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    height: 24px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: root.label == "" ? 0px : 6px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 17px;
+                height: 17px;
+                border-radius: BaTokens.radius-sm;
+                border-width: 1.5px;
+                border-color: root.checked ? BaTokens.navy : BaTokens.input-border;
+                background: !root.enabled
+                    ? BaTokens.disabled-bg
+                    : root.checked
+                        ? BaTokens.cyan
+                        : BaTokens.paper-bg;
+
+                // Bold vector checkmark stroke — crisp on every Windows font/DPI
+                if root.checked : Path {
+                    width: 100%;
+                    height: 100%;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: 17;
+                    viewbox-height: 17;
+                    stroke: !root.enabled ? BaTokens.disabled-fg : BaTokens.navy;
+                    stroke-width: 2.3px;
+                    fill: transparent;
+                    MoveTo { x: 3.2; y: 8.8; }
+                    LineTo { x: 6.8; y: 12.4; }
+                    LineTo { x: 13.6; y: 4.6; }
+                }
+            }
+        }
+
+        if root.label != "" : Text {
+            text: root.label;
+            font-family: BaTokens.font-ui;
+            font-size: BaTokens.font-small;
+            color: !root.enabled ? BaTokens.disabled-fg : BaTokens.ink;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+// Instant BA toggle switch for Settings rows (zero animation timers).
+export component BaSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    width: 42px;
+    height: 22px;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: root.checked ? BaTokens.navy : BaTokens.input-border;
+    background: !root.enabled
+        ? BaTokens.disabled-bg
+        : root.checked
+            ? BaTokens.cyan
+            : #D8E2E9;
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        x: root.checked ? (parent.width - self.width - 3px) : 3px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.checked ? BaTokens.navy : #8FA3B3;
+        background: #FFFFFF;
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+// Crisp BA single-line text input with optional instant built-in clear ("×") button.
+export component BaInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <bool> mono: false;
+    in property <bool> invalid: false;
+    in property <bool> clearable: false;
+    callback edited(string);
+    public function focus-input() {
+        input.focus();
+    }
+
+    height: 28px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: root.invalid
+        ? BaTokens.status-err-border
+        : input.has-focus
+            ? BaTokens.icon
+            : BaTokens.input-border;
+    background: BaTokens.zebra-bg;
+    clip: true;
+
+    property <length> right-pad: (root.clearable && root.text != "") ? 24px : 7px;
+
+    if root.text == "" && root.placeholder != "" : Text {
+        x: 7px;
+        width: parent.width - 14px;
+        height: 100%;
+        text: root.placeholder;
+        font-family: root.mono ? BaTokens.font-mono : BaTokens.font-ui;
+        font-size: BaTokens.font-small;
+        color: #8294A5;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 7px;
+        width: parent.width - 7px - root.right-pad;
+        height: 100%;
+        text <=> root.text;
+        font-family: root.mono ? BaTokens.font-mono : BaTokens.font-ui;
+        font-size: BaTokens.font-small;
+        color: BaTokens.ink;
+        selection-background-color: BaTokens.cyan;
+        selection-foreground-color: BaTokens.navy;
+        vertical-alignment: center;
+        single-line: true;
+        edited => { root.edited(self.text); }
+    }
+
+    if root.clearable && root.text != "" : Rectangle {
+        x: parent.width - 22px;
+        y: 3px;
+        width: 20px;
+        height: 22px;
+        border-radius: 3px;
+        background: clear-ta.has-hover ? BaTokens.btn-pale : transparent;
+
+        BaCloseIcon {
+            x: 5px;
+            y: 6px;
+            icon-color: BaTokens.muted;
+        }
+        clear-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.text = "";
+                root.edited("");
+            }
+        }
+    }
+}
+
+// Crisp BA multi-line text input for ListReplace pairs (`find => replace` per line).
+export component BaMultilineInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <bool> invalid: false;
+    callback edited(string);
+
+    height: 78px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: root.invalid
+        ? BaTokens.status-err-border
+        : input.has-focus
+            ? BaTokens.icon
+            : BaTokens.input-border;
+    background: BaTokens.zebra-bg;
+    clip: true;
+
+    if root.text == "" && root.placeholder != "" : Text {
+        x: 7px;
+        y: 6px;
+        width: parent.width - 14px;
+        text: root.placeholder;
+        font-family: BaTokens.font-mono;
+        font-size: 11px;
+        color: #8294A5;
+        wrap: word-wrap;
+    }
+
+    input := TextInput {
+        x: 7px;
+        y: 5px;
+        width: parent.width - 14px;
+        height: parent.height - 10px;
+        text <=> root.text;
+        font-family: BaTokens.font-mono;
+        font-size: 11.5px;
+        color: BaTokens.ink;
+        selection-background-color: BaTokens.cyan;
+        selection-foreground-color: BaTokens.navy;
+        single-line: false;
+        wrap: no-wrap;
+        edited => { root.edited(self.text); }
+    }
+}
+
+// Unified N-option segmented switcher inside a BA inset slot with safe clipping and elision.
+export component BaSegmentBar inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected: 0;
+    in property <length> font-size: BaTokens.font-small;
+    callback changed(int);
+
+    height: 28px;
+    border-radius: 4px;
+    background: BaTokens.inset-slot-bg;
+    clip: true;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for item[idx] in root.options : Rectangle {
+            horizontal-stretch: 1;
+            border-radius: BaTokens.radius-sm;
+            background: root.selected == idx
+                ? BaTokens.cyan
+                : (seg-ta.has-hover ? BaTokens.btn-pale : BaTokens.paper-bg);
+            clip: true;
+
+            HorizontalLayout {
+                padding-left: 3px;
+                padding-right: 3px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: item;
+                    font-family: BaTokens.font-ui;
+                    font-size: root.font-size;
+                    font-weight: root.selected == idx ? 700 : 500;
+                    color: root.selected == idx ? BaTokens.navy : BaTokens.ink;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            seg-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.changed(idx); }
+            }
+        }
+    }
+}

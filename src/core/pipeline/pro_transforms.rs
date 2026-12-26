@@ -110,19 +110,29 @@ fn push_ascii_latin_base(ch: char, out: &mut String) {
 }
 
 fn strip_empty_brackets(src: &str) -> String {
-    let mut cur = src.to_string();
-    loop {
-        let next = cur
-            .replace("()", "")
-            .replace("[]", "")
-            .replace("{}", "")
-            .replace("（）", "")
-            .replace("【】", "")
-            .replace("「」", "");
-        if next.len() == cur.len() {
-            return next;
+    let mut out = String::with_capacity(src.len());
+    for ch in src.chars() {
+        if let Some(open) = matching_open_bracket(ch)
+            && out.ends_with(open)
+        {
+            out.pop();
+            continue;
         }
-        cur = next;
+        out.push(ch);
+    }
+    out
+}
+
+#[inline]
+fn matching_open_bracket(close: char) -> Option<char> {
+    match close {
+        ')' => Some('('),
+        ']' => Some('['),
+        '}' => Some('{'),
+        '）' => Some('（'),
+        '】' => Some('【'),
+        '」' => Some('「'),
+        _ => None,
     }
 }
 

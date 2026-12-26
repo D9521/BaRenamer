@@ -1,0 +1,281 @@
+// Single stackable method card: header, collapsed summary, error banner, form body,
+// ApplyTo scope selector, and per-method condition guard.
+
+import { BaTokens } from "../../tokens.slint";
+import { MethodCardData } from "../../types.slint";
+import {
+    BaCheckbox,
+    BaChevronIcon,
+    BaErrorBanner,
+    BaInput,
+    BaMiniButton,
+    BaSegmentBar,
+} from "../../components.slint";
+import { MethodFormText } from "method_forms_text.slint";
+import { MethodFormAdvanced } from "method_forms_advanced.slint";
+
+export component MethodCard inherits Rectangle {
+    in property <MethodCardData> card;
+    in property <int> idx;
+    in property <int> total-count;
+    in property <string> error-text: "";
+    in-out property <bool> cond-expanded: false;
+
+    callback toggle-enabled(int, bool);
+    callback toggle-collapsed(int);
+    callback move-up(int);
+    callback move-down(int);
+    callback duplicate-card(int);
+    callback remove-card(int);
+    callback edit-text(int, string, string);
+    callback edit-flag(int, string, bool);
+    callback edit-int(int, string, int);
+    callback append-tag(int, string, string);
+    callback open-tag-browser();
+    callback open-regex-helper(int);
+
+    width: 100%;
+    border-radius: BaTokens.radius-md;
+    border-width: 1px;
+    border-color: root.error-text != ""
+        ? BaTokens.status-err-border
+        : BaTokens.panel-border;
+    background: BaTokens.paper-bg;
+    clip: true;
+
+    HorizontalLayout {
+        width: 100%;
+
+        // BA signature 4px left accent bar
+        Rectangle {
+            width: 4px;
+            background: root.error-text != ""
+                ? BaTokens.status-err-bar
+                : root.card.enabled
+                    ? BaTokens.cyan
+                    : BaTokens.disabled-bg;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: 10px;
+            spacing: 7px;
+
+            // --- Card Header (balanced spacing, readable title, explicitly centered controls) ---
+            HorizontalLayout {
+                spacing: 3px;
+                alignment: stretch;
+
+                VerticalLayout {
+                    alignment: center;
+                    BaCheckbox {
+                        checked: root.card.enabled;
+                        toggled(v) => { root.toggle-enabled(root.idx, v); }
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: (root.idx + 1) + ". " + root.card.title;
+                    font-family: BaTokens.font-ui;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: root.card.enabled ? BaTokens.navy : BaTokens.disabled-fg;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 3px;
+                        BaMiniButton {
+                            width: 21px;
+                            icon-kind: 4; // up
+                            enabled: root.idx > 0;
+                            clicked => { root.move-up(root.idx); }
+                        }
+                        BaMiniButton {
+                            width: 21px;
+                            icon-kind: 1; // down
+                            enabled: root.idx + 1 < root.total-count;
+                            clicked => { root.move-down(root.idx); }
+                        }
+                        BaMiniButton {
+                            width: 21px;
+                            text: "複";
+                            clicked => { root.duplicate-card(root.idx); }
+                        }
+                        BaMiniButton {
+                            width: 21px;
+                            text: root.card.collapsed ? "展" : "收";
+                            clicked => { root.toggle-collapsed(root.idx); }
+                        }
+                        BaMiniButton {
+                            width: 21px;
+                            icon-kind: 3; // X
+                            clicked => { root.remove-card(root.idx); }
+                        }
+                    }
+                }
+            }
+
+            // Collapsed 1-line rule summary
+            if root.card.collapsed && root.card.summary != "" : Text {
+                text: root.card.summary;
+                font-family: BaTokens.font-mono;
+                font-size: 11px;
+                color: BaTokens.muted;
+                overflow: elide;
+            }
+
+            // Regex error feedback banner (never resets card model!)
+            if root.error-text != "" : BaErrorBanner {
+                text: root.error-text;
+                pad: 6px;
+                font-size: 11px;
+            }
+
+            // --- Expanded Parameter Area (100% card width) ---
+            if !root.card.collapsed : VerticalLayout {
+                spacing: 7px;
+                padding-top: 2px;
+
+                if root.card.kind <= 6 : MethodFormText {
+                    card: root.card;
+                    idx: root.idx;
+                    error-text: root.error-text;
+                    edit-text(i, k, v) => { root.edit-text(i, k, v); }
+                    edit-flag(i, k, v) => { root.edit-flag(i, k, v); }
+                    edit-int(i, k, v) => { root.edit-int(i, k, v); }
+                    append-tag(i, f, t) => { root.append-tag(i, f, t); }
+                    open-tag-browser => { root.open-tag-browser(); }
+                    open-regex-helper(i) => { root.open-regex-helper(i); }
+                }
+
+                if root.card.kind >= 7 : MethodFormAdvanced {
+                    card: root.card;
+                    idx: root.idx;
+                    error-text: root.error-text;
+                    edit-text(i, k, v) => { root.edit-text(i, k, v); }
+                    edit-flag(i, k, v) => { root.edit-flag(i, k, v); }
+                    edit-int(i, k, v) => { root.edit-int(i, k, v); }
+                }
+
+                // Common ApplyTo scope selector (hidden for Timestamp method)
+                if root.card.kind != 12 : Rectangle { height: 1px; background: #EAF1F6; }
+                if root.card.kind != 12 : HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "範圍：";
+                        font-family: BaTokens.font-ui;
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: BaTokens.muted;
+                        vertical-alignment: center;
+                    }
+                    BaSegmentBar {
+                        horizontal-stretch: 1;
+                        height: 26px;
+                        options: ["主檔名", "副檔名", "完整名稱"];
+                        selected: root.card.apply-to;
+                        changed(v) => { root.edit-int(root.idx, "apply_to", v); }
+                    }
+                }
+
+                // Per-Method Condition Guard (ARen 4 style, compact unless active/expanded)
+                Rectangle { height: 1px; background: #EAF1F6; }
+                VerticalLayout {
+                    spacing: 5px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "條件：";
+                            font-family: BaTokens.font-ui;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: BaTokens.muted;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 24px;
+                            border-radius: 3px;
+                            border-width: 1px;
+                            border-color: root.card.cond-target != 0 ? BaTokens.navy : BaTokens.line;
+                            background: root.card.cond-target != 0
+                                ? #E0F5FE
+                                : (cond-ta.has-hover ? BaTokens.btn-pale : BaTokens.zebra-bg);
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.card.cond-target == 0 ? "無條件（全部套用）"
+                                        : root.card.cond-target == 1 ? ("檔名包含：" + root.card.cond-value)
+                                        : root.card.cond-target == 2 ? ("檔名不含：" + root.card.cond-value)
+                                        : root.card.cond-target == 3 ? ("正則符合：" + root.card.cond-value)
+                                        : root.card.cond-target == 4 ? ("副檔名：" + root.card.cond-value)
+                                        : root.card.cond-target == 5 ? "僅限檔案"
+                                        : "僅限資料夾";
+                                    font-family: BaTokens.font-ui;
+                                    font-size: 11px;
+                                    font-weight: root.card.cond-target != 0 ? 700 : 500;
+                                    color: root.card.cond-target != 0 ? BaTokens.navy : BaTokens.muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Rectangle {
+                                    width: 10px;
+                                    BaChevronIcon {
+                                        y: (parent.height - self.height) / 2;
+                                        dir: (root.cond-expanded || root.card.cond-target != 0) ? 2 : 0;
+                                        icon-color: root.card.cond-target != 0 ? BaTokens.navy : BaTokens.muted;
+                                    }
+                                }
+                            }
+                            cond-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.cond-expanded = !root.cond-expanded; }
+                            }
+                        }
+                    }
+
+                    if root.cond-expanded || root.card.cond-target != 0 : VerticalLayout {
+                        spacing: 5px;
+                        BaSegmentBar {
+                            height: 24px;
+                            options: ["無條件", "檔名含", "不含", "正則"];
+                            selected: root.card.cond-target <= 3 ? root.card.cond-target : -1;
+                            changed(v) => { root.edit-int(root.idx, "cond_target", v); }
+                        }
+                        BaSegmentBar {
+                            height: 24px;
+                            options: ["副檔名", "僅檔案", "僅資料夾"];
+                            selected: root.card.cond-target >= 4 ? (root.card.cond-target - 4) : -1;
+                            changed(v) => { root.edit-int(root.idx, "cond_target", v + 4); }
+                        }
+                        if root.card.cond-target >= 1 && root.card.cond-target <= 4 : HorizontalLayout {
+                            spacing: 6px;
+                            BaInput {
+                                horizontal-stretch: 1;
+                                text: root.card.cond-value;
+                                placeholder: root.card.cond-target == 4 ? "jpg, png, raw" : "輸入條件比對文字…";
+                                mono: root.card.cond-target == 3 || root.card.cond-target == 4;
+                                edited(t) => { root.edit-text(root.idx, "cond_value", t); }
+                            }
+                            if root.card.cond-target != 4 : VerticalLayout {
+                                alignment: center;
+                                BaCheckbox {
+                                    label: "區分";
+                                    checked: root.card.cond-case;
+                                    toggled(v) => { root.edit-flag(root.idx, "cond_case", v); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

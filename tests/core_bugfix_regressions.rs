@@ -9,20 +9,33 @@
 //! - `preset` Windows reserved filename sanitization & traversal-safe deletion
 //! - `executor` recursive self-copy guard
 
+use barenamer::core::cli::{parse_cli_args, run_headless_cli};
 use barenamer::core::collision::{resolve_collisions, validate_filename};
+use barenamer::core::config::{AppConfig, StorageLayout};
+use barenamer::core::csv_io::{CsvMatchMode, CsvTable, format_preview_csv};
 use barenamer::core::error::CoreError;
 use barenamer::core::executor::{BatchOperation, execute_plan, plan_execution};
-use barenamer::core::metadata::MetadataCache;
+use barenamer::core::metadata::{LazyMeta, MetadataCache};
 use barenamer::core::model::{
     ApplyTo, BatchMode, ConflictPolicy, DirPool, ErrorCode, FileEntry, PreviewResult, RowStatus,
 };
-use barenamer::core::pipeline::{CompiledPipeline, MethodNode, RenameMethod, ReplaceOccurrence};
-use barenamer::core::preset::{delete_saved_preset, preset_filename_for};
+use barenamer::core::pipeline::{
+    CompiledPipeline, MethodNode, PipelineHistory, RenameMethod, ReplaceOccurrence,
+};
+use barenamer::core::preset::{PresetFile, delete_saved_preset, preset_filename_for, save_preset};
+use barenamer::core::regex_tools::inspect_regex_match;
 use barenamer::core::scanner::{ScanOptions, scan_paths_into};
-use barenamer::core::undo::UndoStore;
-use barenamer::core::updater::{parse_github_release_json, parse_sha256_for_asset};
+use barenamer::core::shell_ext::normalize_shell_arg_path;
+use barenamer::core::tags::{TagContext, TagTemplate};
+use barenamer::core::undo::{UndoItemCheck, UndoStore};
+use barenamer::core::updater::{
+    ReleaseInfo, SemVer, apply_staged_executable, apply_verified_staged_executable,
+    compute_file_sha256, download_and_verify_release, parse_github_release_json,
+    parse_sha256_for_asset, staging_exe_path, validate_https_github_url,
+};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use tempfile::tempdir;
 
 #[test]
@@ -395,4 +408,486 @@ fn test_executor_copy_dir_into_itself_fails_cleanly() {
     let report = execute_plan(&plan, |_, _| {});
     assert_eq!(report.succeeded.len(), 0);
     assert_eq!(report.failed.len(), 1);
+}
+
+#[test]
+fn test_undo_stalled_chain_propagates_and_prevents_data_loss() {
+    let tmp = tempdir().unwrap();
+    let f1 = tmp.path().join("1.txt");
+    let f2 = tmp.path().join("2.txt");
+    let f3 = tmp.path().join("3.txt");
+    let f4 = tmp.path().join("4.txt");
+
+    // Simulate post-batch disk state after shift chain (1->2, 2->3, 3->4):
+    // 2.txt, 3.txt, 4.txt exist AND an external file now occupies 1.txt.
+    fs::write(&f1, b"EXTERNAL_1").unwrap();
+    fs::write(&f2, b"ORIG_1").unwrap();
+    fs::write(&f3, b"ORIG_2").unwrap();
+    fs::write(&f4, b"ORIG_3").unwrap();
+
+    let undo_dir = tmp.path().join("undo");
+    let store = UndoStore::with_dir(&undo_dir);
+    let header = store
+        .record_batch(
+            BatchMode::Rename,
+            &[
+                BatchOperation::new(f1.clone(), f2.clone(), false),
+                BatchOperation::new(f2.clone(), f3.clone(), false),
+                BatchOperation::new(f3.clone(), f4.clone(), false),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+
+    let batch = store.load_batch(&header.batch_id).unwrap();
+    let checks = store.check_undo(&batch, &[0, 1, 2]);
+    assert_eq!(
+        checks,
+        vec![
+            (0, UndoItemCheck::TargetAlreadyExists),
+            (1, UndoItemCheck::TargetAlreadyExists),
+            (2, UndoItemCheck::TargetAlreadyExists),
+        ],
+        "blocking 1.txt must cascade across the entire shift chain"
+    );
+
+    let report = store.execute_undo(&batch, &[0, 1, 2], |_, _| {}).unwrap();
+    assert_eq!(report.succeeded.len(), 0);
+    assert_eq!(report.failed.len(), 3);
+    // Every single file on disk must remain untouched!
+    assert_eq!(fs::read(&f1).unwrap(), b"EXTERNAL_1");
+    assert_eq!(fs::read(&f2).unwrap(), b"ORIG_1");
+    assert_eq!(fs::read(&f3).unwrap(), b"ORIG_2");
+    assert_eq!(fs::read(&f4).unwrap(), b"ORIG_3");
+}
+
+#[test]
+fn test_undo_missing_head_still_allows_unblocked_successor() {
+    let tmp = tempdir().unwrap();
+    let f1 = tmp.path().join("1.txt");
+    let f2 = tmp.path().join("2.txt");
+    let f3 = tmp.path().join("3.txt");
+
+    // 2.txt was deleted externally; 3.txt still exists and can safely move back to 2.txt.
+    fs::write(&f3, b"ORIG_2").unwrap();
+
+    let store = UndoStore::with_dir(tmp.path().join("undo"));
+    let header = store
+        .record_batch(
+            BatchMode::Rename,
+            &[
+                BatchOperation::new(f1, f2.clone(), false),
+                BatchOperation::new(f2.clone(), f3.clone(), false),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+    let batch = store.load_batch(&header.batch_id).unwrap();
+    let checks = store.check_undo(&batch, &[0, 1]);
+    assert_eq!(
+        checks,
+        vec![
+            (0, UndoItemCheck::MissingCurrentFile),
+            (1, UndoItemCheck::Ready),
+        ]
+    );
+    let report = store.execute_undo(&batch, &[0, 1], |_, _| {}).unwrap();
+    assert_eq!(report.succeeded.len(), 1);
+    assert_eq!(fs::read(&f2).unwrap(), b"ORIG_2");
+    assert!(!f3.exists());
+}
+
+#[test]
+fn test_pipeline_history_empty_stack_guards_preserve_methods() {
+    let mut history = PipelineHistory::default();
+    let mut methods = vec![MethodNode::new(
+        1,
+        RenameMethod::Add {
+            text: "prefix_".into(),
+            position: 0,
+            backwards: false,
+            apply_to: ApplyTo::Name,
+        },
+    )];
+
+    assert!(!history.can_undo());
+    assert!(!history.can_redo());
+    // Caller checking can_undo/can_redo before taking preserves methods.
+    if history.can_undo() {
+        let taken = std::mem::take(&mut methods);
+        if let Some(prev) = history.undo(taken) {
+            methods = prev;
+        }
+    }
+    assert_eq!(methods.len(), 1);
+
+    // Direct call on empty stack returns None cleanly.
+    assert!(history.undo(Vec::new()).is_none());
+    assert!(history.redo(Vec::new()).is_none());
+}
+
+#[test]
+fn test_executor_timestamp_failure_keeps_undo_record_synced() {
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("readonly_src.txt");
+    let dst = tmp.path().join("readonly_dst.txt");
+    fs::write(&src, b"DATA").unwrap();
+
+    // Mark file read-only so rename succeeds on Windows, while opening with write(true)
+    // to change timestamps fails with PermissionDenied.
+    let mut perms = fs::metadata(&src).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&src, perms).unwrap();
+
+    let mut op = BatchOperation::new(src.clone(), dst.clone(), false);
+    op.old_modified_secs = Some(1_700_000_000);
+    op.new_modified_secs = Some(1_700_003_600);
+
+    let plan = plan_execution(BatchMode::Rename, vec![op]);
+    let report = execute_plan(&plan, |_, _| {});
+
+    assert!(!src.exists());
+    assert!(dst.exists());
+    // Path change is recorded in `succeeded` with timestamps cleared so undo remains accurate.
+    assert_eq!(report.succeeded.len(), 1);
+    assert_eq!(report.succeeded[0].src, src);
+    assert_eq!(report.succeeded[0].dst, dst);
+    assert!(!report.succeeded[0].has_timestamp_change());
+
+    // Restore writable attribute so tempdir cleanup succeeds on Windows.
+    let mut reset = fs::metadata(&dst).unwrap().permissions();
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "test fixture cleanup on Windows"
+    )]
+    reset.set_readonly(false);
+    fs::set_permissions(&dst, reset).unwrap();
+}
+
+#[test]
+fn test_dynamic_target_dir_preserves_drive_root_and_escapes_reserved_names() {
+    let mut dirs = DirPool::new();
+    let d_id = dirs.intern(Path::new(r"C:\Photos"));
+    let entry = FileEntry::new(1, d_id, "CON", false, 10, 0, 0);
+    let meta = LazyMeta::default();
+    let ctx = TagContext {
+        entry: &entry,
+        dirs: &dirs,
+        current_stem: "CON",
+        current_ext: "",
+        global_seq_index: 0,
+        dir_seq_index: 0,
+        meta: Some(&meta),
+        modified_dt: None,
+        created_dt: None,
+        now_dt: None,
+        rand_seed: 0,
+        csv_table: None,
+    };
+
+    // Drive root with empty trailing tag must stay `D:\`, never drive-relative `D:`.
+    let root_tpl = TagTemplate::parse(r"D:\<Ext>");
+    let mut root_out = String::new();
+    root_tpl.render_target_dir_into(&ctx, &mut root_out);
+    assert_eq!(root_out, format!("D:{}", std::path::MAIN_SEPARATOR));
+
+    // Reserved Windows device name in dynamic tag segment must be prefixed with `_`.
+    let res_tpl = TagTemplate::parse(r"D:\Archive\<Name>\NUL");
+    let mut res_out = String::new();
+    res_tpl.render_target_dir_into(&ctx, &mut res_out);
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(res_out, format!("D:{sep}Archive{sep}_CON{sep}_NUL"));
+}
+
+#[test]
+fn test_csv_formula_injection_neutralized_and_match_mode_switch_reuses_table() {
+    let mut dirs = DirPool::new();
+    let d_id = dirs.intern(Path::new(r"C:\Test"));
+    let entries = vec![
+        FileEntry::new(1, d_id, "=cmd|' /C calc'!A0.txt", false, 10, 0, 0),
+        FileEntry::new(2, d_id, "+SUM(1,2).txt", false, 10, 0, 0),
+        FileEntry::new(3, d_id, "-flag.txt", false, 10, 0, 0),
+        FileEntry::new(4, d_id, "@macro.txt", false, 10, 0, 0),
+        FileEntry::new(5, d_id, "normal.txt", false, 10, 0, 0),
+    ];
+    let previews = vec![PreviewResult::default(); entries.len()];
+    let csv = format_preview_csv(&entries, &dirs, &previews, None);
+
+    assert!(csv.contains("'=cmd|' /C calc'!A0.txt"));
+    assert!(csv.contains("\"'+SUM(1,2).txt\""));
+    assert!(csv.contains("'-flag.txt"));
+    assert!(csv.contains("'@macro.txt"));
+    assert!(csv.contains(",normal.txt,"));
+    assert!(!csv.contains(",'normal.txt,"));
+
+    let mut tbl = CsvTable::parse(
+        "test.csv",
+        "old,new\na.txt,b.txt\n",
+        true,
+        CsvMatchMode::ByRowOrder,
+    );
+    tbl.set_match_mode(CsvMatchMode::ByFilenameColumn);
+    assert_eq!(tbl.match_mode, CsvMatchMode::ByFilenameColumn);
+    assert_eq!(tbl.row_count(), 1);
+}
+
+#[test]
+fn test_undo_journal_rejects_traversal_header_and_huge_item_count() {
+    let tmp = tempdir().unwrap();
+    let outside = tmp.path().join("outside.jsonl");
+    fs::write(&outside, b"KEEP_ME").unwrap();
+
+    let undo_dir = tmp.path().join("undo");
+    fs::create_dir_all(&undo_dir).unwrap();
+
+    // Malicious journal with path-traversal batch_id in JSON header.
+    let bad_path = undo_dir.join("forged.jsonl");
+    fs::write(
+        &bad_path,
+        r#"{"version":1,"batch_id":"../outside","timestamp_unix":1,"mode":"Rename","item_count":1}
+"#,
+    )
+    .unwrap();
+
+    // Malicious journal with huge item_count (usize::MAX) must NOT OOM load_batch.
+    let huge_id = "100_000000000_0001";
+    let huge_path = undo_dir.join(format!("{huge_id}.jsonl"));
+    fs::write(
+        &huge_path,
+        format!(
+            "{{\"version\":1,\"batch_id\":\"{huge_id}\",\"timestamp_unix\":100,\"mode\":\"Rename\",\"item_count\":{}}}\n",
+            usize::MAX
+        ),
+    )
+    .unwrap();
+
+    let store = UndoStore::with_dir(&undo_dir).with_limits(1, 30);
+    let listed = store.list_batches().unwrap();
+    assert!(
+        listed.iter().all(|h| h.batch_id != "../outside"),
+        "list_batches must ignore headers with invalid batch_id"
+    );
+
+    let loaded = store.load_batch(huge_id).unwrap();
+    assert_eq!(loaded.operations.len(), 0);
+
+    // Trigger prune via recording a new batch; outside.jsonl must never be touched.
+    let f_a = tmp.path().join("a.txt");
+    let f_b = tmp.path().join("b.txt");
+    let _ = store
+        .record_batch(BatchMode::Rename, &[BatchOperation::new(f_a, f_b, false)])
+        .unwrap();
+    assert!(
+        outside.exists(),
+        "prune must never delete files outside undo_dir"
+    );
+}
+
+#[test]
+fn test_updater_hardening_port_and_mandatory_sha256() {
+    assert!(validate_https_github_url("https://api.github.com:443/repos/D9521/BaRenamer").is_ok());
+    assert!(
+        validate_https_github_url("https://api.github.com:8443/repos/D9521/BaRenamer").is_err()
+    );
+    assert!(validate_https_github_url("https://api.github.com@evil.com/x").is_err());
+
+    let tmp = tempdir().unwrap();
+    let exe_path = tmp.path().join("BaRenamer.exe");
+    fs::write(&exe_path, b"MZ_FAKE").unwrap();
+    let info_without_sums = ReleaseInfo {
+        tag_name: "v9.9.9".to_string(),
+        version: SemVer::parse("9.9.9").unwrap(),
+        html_url: "https://github.com/D9521/BaRenamer/releases/tag/v9.9.9".to_string(),
+        notes: String::new(),
+        exe_asset_name: "BaRenamer.exe".to_string(),
+        exe_download_url:
+            "https://github.com/D9521/BaRenamer/releases/download/v9.9.9/BaRenamer.exe".to_string(),
+        exe_size: 100,
+        sha256sums_url: None,
+    };
+    let cancel = AtomicBool::new(false);
+    let err =
+        download_and_verify_release(&info_without_sums, &exe_path, &cancel, |_, _| {}).unwrap_err();
+    assert!(err.contains("SHA256SUMS.txt"));
+
+    let other_dir = tempdir().unwrap();
+    let outside_staged = other_dir.path().join("BaRenamer.exe.new");
+    fs::write(&outside_staged, b"MZ_OUTSIDE").unwrap();
+    assert!(apply_staged_executable(&exe_path, &outside_staged).is_err());
+}
+
+#[test]
+fn test_config_and_preset_skip_redundant_disk_writes_and_sanitize_bounds() {
+    let tmp = tempdir().unwrap();
+    let cfg_path = tmp.path().join("config.json");
+
+    let cfg = AppConfig::default();
+    cfg.save_to(&cfg_path).unwrap();
+    let mtime_before = fs::metadata(&cfg_path).unwrap().modified().unwrap();
+
+    // Sleep briefly so an actual rewrite would produce a newer timestamp.
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    cfg.save_to(&cfg_path).unwrap();
+    let mtime_after = fs::metadata(&cfg_path).unwrap().modified().unwrap();
+    assert_eq!(
+        mtime_before, mtime_after,
+        "identical config must not rewrite disk"
+    );
+
+    // Preset dirty-check skips identical write too.
+    let preset_path = tmp.path().join("preset.json");
+    let preset = PresetFile::new("Demo", Vec::new());
+    save_preset(&preset_path, &preset).unwrap();
+    let pm_before = fs::metadata(&preset_path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    save_preset(&preset_path, &preset).unwrap();
+    let pm_after = fs::metadata(&preset_path).unwrap().modified().unwrap();
+    assert_eq!(
+        pm_before, pm_after,
+        "identical preset must not rewrite disk"
+    );
+
+    // Out-of-bounds JSON values must be sanitized on load.
+    fs::write(
+        &cfg_path,
+        r#"{"debounce_ms":99999,"conflict_start":0,"conflict_pad":99,"undo_max_batches":999999,"undo_retention_days":0}"#,
+    )
+    .unwrap();
+    let loaded = AppConfig::load_from(&cfg_path);
+    assert_eq!(loaded.debounce_ms, 400);
+    assert_eq!(loaded.conflict_start, 1);
+    assert_eq!(loaded.conflict_pad, 4);
+    assert_eq!(loaded.undo_max_batches, 500);
+    assert_eq!(loaded.undo_retention_days, 1);
+}
+
+#[test]
+fn test_pipeline_history_in_place_undo_redo_preserves_methods_on_empty_stack() {
+    let mut history = PipelineHistory::default();
+    let original = vec![MethodNode::new(
+        1,
+        RenameMethod::Add {
+            text: "keep_".into(),
+            position: 0,
+            backwards: false,
+            apply_to: ApplyTo::Name,
+        },
+    )];
+    let mut methods = original.clone();
+
+    assert!(!history.undo_in_place(&mut methods));
+    assert!(!history.redo_in_place(&mut methods));
+    assert_eq!(methods, original);
+
+    history.push_snapshot(&methods);
+    methods.clear();
+    assert!(history.undo_in_place(&mut methods));
+    assert_eq!(methods, original);
+    assert!(history.redo_in_place(&mut methods));
+    assert_eq!(methods.len(), 0);
+}
+
+#[test]
+fn test_updater_apply_verified_rejects_tampered_staged_exe_and_accepts_valid() {
+    let tmp = tempdir().unwrap();
+    let exe_path = tmp.path().join("BaRenamer.exe");
+    let staged_path = staging_exe_path(&exe_path);
+    fs::write(&exe_path, b"MZ_OLD_V1").unwrap();
+    fs::write(&staged_path, b"MZ_NEW_V2").unwrap();
+
+    let expected_sha = compute_file_sha256(&staged_path).unwrap();
+
+    // Tamper staged binary after download -> re-verification must reject before swap.
+    fs::write(&staged_path, b"MZ_TAMPERED").unwrap();
+    let err = apply_verified_staged_executable(&exe_path, &staged_path, &expected_sha).unwrap_err();
+    assert!(err.contains("SHA-256"));
+    assert_eq!(fs::read(&exe_path).unwrap(), b"MZ_OLD_V1");
+
+    // Restore genuine staged binary -> re-verification succeeds and swaps cleanly.
+    fs::write(&staged_path, b"MZ_NEW_V2").unwrap();
+    apply_verified_staged_executable(&exe_path, &staged_path, &expected_sha).unwrap();
+    assert_eq!(fs::read(&exe_path).unwrap(), b"MZ_NEW_V2");
+}
+
+#[test]
+fn test_metadata_cache_enforces_max_entries_fifo_eviction() {
+    let mut cache = MetadataCache::with_max_entries(2);
+    cache.insert(1, LazyMeta::default());
+    cache.insert(2, LazyMeta::default());
+    assert_eq!(cache.len(), 2);
+
+    // Updating existing key must not evict other keys.
+    cache.insert(1, LazyMeta::default());
+    assert_eq!(cache.len(), 2);
+    assert!(cache.get_cached(1).is_some());
+    assert!(cache.get_cached(2).is_some());
+
+    // Inserting a 3rd distinct key evicts oldest key (1).
+    cache.insert(3, LazyMeta::default());
+    assert_eq!(cache.len(), 2);
+    assert!(cache.get_cached(1).is_none());
+    assert!(cache.get_cached(2).is_some());
+    assert!(cache.get_cached(3).is_some());
+}
+
+#[test]
+fn test_shell_arg_path_recovers_drive_root_quote_escape() {
+    assert_eq!(normalize_shell_arg_path(r#"D:""#), PathBuf::from(r"D:\"));
+    assert_eq!(normalize_shell_arg_path(r"D:\."), PathBuf::from(r"D:\"));
+    assert_eq!(
+        normalize_shell_arg_path(r"C:\Users\Photos"),
+        PathBuf::from(r"C:\Users\Photos")
+    );
+}
+
+#[test]
+fn test_cli_rejects_unknown_short_flag_flag_as_value_and_missing_input() {
+    assert!(parse_cli_args(&["--cli".into(), "-x".into()]).is_err());
+    assert!(parse_cli_args(&["--cli".into(), "--preset".into(), "--dry-run".into()]).is_err());
+
+    let storage_root = tempdir().unwrap();
+    let storage = StorageLayout::resolve(None, storage_root.path().to_path_buf(), false);
+    let missing_dir = storage_root.path().join("does_not_exist_12345");
+    let args = parse_cli_args(&[
+        "--cli".into(),
+        "--mode".into(),
+        "copy".into(),
+        "--target-dir".into(),
+        storage_root.path().to_string_lossy().into_owned(),
+        missing_dir.to_string_lossy().into_owned(),
+    ])
+    .unwrap();
+    let err = run_headless_cli(&args, &storage).unwrap_err();
+    assert!(err.contains("找不到輸入路徑"));
+}
+
+#[test]
+fn test_bounded_regex_rejects_oversized_pattern_and_disk_io_cancels_immediately() {
+    // 2 MiB NFA ceiling must reject massive Unicode repetition patterns.
+    let huge = r"\p{L}{20000}";
+    assert!(inspect_regex_match(huge, "", false, ReplaceOccurrence::All, "abc").is_err());
+
+    // Disk-I/O tag evaluation must check cancellation on every entry (not only every 1024 entries).
+    let tmp = tempdir().unwrap();
+    fs::write(tmp.path().join("a.bin"), b"1").unwrap();
+    fs::write(tmp.path().join("b.bin"), b"2").unwrap();
+    let mut dirs = DirPool::new();
+    let d = dirs.intern(tmp.path());
+    let entries = vec![
+        FileEntry::new(0, d, "a.bin", false, 1, 0, 0),
+        FileEntry::new(1, d, "b.bin", false, 1, 0, 0),
+    ];
+    let node = MethodNode::new(
+        1,
+        RenameMethod::NewName {
+            pattern: "<Checksum:SHA256:8>".into(),
+            apply_to: ApplyTo::Name,
+        },
+    );
+    let compiled = CompiledPipeline::compile(&[node]).unwrap();
+    let cancel_atom = AtomicU64::new(99);
+    let mut cache = MetadataCache::new();
+    let cancelled = compiled.evaluate_batch(&entries, &dirs, &mut cache, Some((&cancel_atom, 1)));
+    assert!(cancelled.is_none());
+    assert_eq!(cache.hash_disk_reads(), 0);
 }

@@ -1,0 +1,88 @@
+// Batch check/uncheck by plain text, wildcard, or regex dialog.
+
+import {
+    BaCheckbox,
+    BaDialogFooter,
+    BaDialogHeader,
+    BaFlatButton,
+    BaInput,
+    BaModalFrame,
+    BaSegmentBar,
+} from "../components.slint";
+
+export component BatchSelectDialog inherits BaModalFrame {
+    in-out property <string> pattern: "";
+    in-out property <int> match-mode: 1; // 0=Plain, 1=Wildcard, 2=Regex
+    in-out property <bool> case-sensitive: false;
+
+    callback close();
+    callback apply-check(string, int, bool, bool); // pattern, mode, case_sensitive, enable
+
+    dialog-width: 490px;
+
+    BaDialogHeader {
+        title: "批次條件勾選 / 取消勾選";
+        underline-width: 44px;
+        close => { root.close(); }
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        BaInput {
+            text <=> root.pattern;
+            placeholder: root.match-mode == 1
+                ? "輸入萬用字元，如 *.jpg 或 IMG_2025*"
+                : root.match-mode == 2
+                    ? "輸入正規表達式，如 ^DSC_\\d+\\.JPG$"
+                    : "輸入要篩選的檔名關鍵字…";
+            mono: true;
+            clearable: true;
+        }
+
+        BaSegmentBar {
+            height: 28px;
+            options: ["純文字", "萬用字元 (* ?)", "正規表達式"];
+            selected: root.match-mode;
+            changed(v) => { root.match-mode = v; }
+        }
+
+        BaCheckbox {
+            label: "區分大小寫";
+            checked: root.case-sensitive;
+            toggled(v) => { root.case-sensitive = v; }
+        }
+    }
+
+    BaDialogFooter {
+        spacing: 8px;
+
+        BaFlatButton {
+            text: "關閉";
+            variant: 0;
+            height: 32px;
+            min-width: 64px;
+            clicked => { root.close(); }
+        }
+        Rectangle { horizontal-stretch: 1; background: transparent; }
+        BaFlatButton {
+            text: "取消勾選符合項";
+            variant: 0;
+            height: 32px;
+            enabled: root.pattern != "";
+            clicked => {
+                root.apply-check(root.pattern, root.match-mode, root.case-sensitive, false);
+            }
+        }
+        BaFlatButton {
+            text: "勾選符合項";
+            variant: 2;
+            height: 32px;
+            enabled: root.pattern != "";
+            clicked => {
+                root.apply-check(root.pattern, root.match-mode, root.case-sensitive, true);
+            }
+        }
+    }
+}

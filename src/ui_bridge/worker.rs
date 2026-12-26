@@ -13,21 +13,33 @@ use barenamer::core::model::{
     BatchMode, ConflictPolicy, DirPool, FileEntry, PreviewResult, PreviewStats,
 };
 use barenamer::core::pipeline::{CompiledPipeline, EvalOptions, MethodNode};
-use barenamer::core::scanner::{ScanOptions, ScannedItem, scan_paths_incremental};
+use barenamer::core::scanner::{
+    ScanOptions, ScannedItem, scan_paths_incremental, system_time_to_unix_secs,
+};
 use barenamer::core::undo::{UndoBatch, UndoBatchHeader, UndoStore};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+const WORKER_CHANNEL_CAPACITY: usize = 64;
+
+/// Immutable shared snapshot of file-list inputs for background preview jobs.
+/// Reused across rapid method edits via `Arc::clone` instead of deep-cloning 50k rows per keystroke.
+pub struct PreviewInputSnapshot {
+    pub entries: Vec<FileEntry>,
+    pub dirs: DirPool,
+    pub manual_overrides: HashMap<u32, String>,
+}
 
 /// Snapshot sent to the background preview engine.
 pub struct PreviewJob {
     pub generation: u64,
     pub debounce_ms: u64,
-    pub entries: Vec<FileEntry>,
-    pub dirs: DirPool,
+    pub snapshot: Arc<PreviewInputSnapshot>,
     pub methods: Vec<MethodNode>,
     pub mode: BatchMode,
     pub target_dir: Option<PathBuf>,
@@ -35,13 +47,13 @@ pub struct PreviewJob {
     pub check_disk: bool,
     pub pair_renaming: bool,
     pub collision_options: CollisionOptions,
-    pub manual_overrides: HashMap<u32, String>,
     pub csv_table: Option<Arc<CsvTable>>,
 }
 
 /// Commands dispatched from UI thread to the background worker.
 pub enum WorkerCommand {
-    RecomputePreview(PreviewJob),
+    /// Coalesced wake signal indicating a fresh `PreviewJob` is waiting in the latest-only slot.
+    PreviewPending,
     ScanPathsIncremental {
         inputs: Vec<PathBuf>,
         options: ScanOptions,
@@ -59,6 +71,12 @@ pub enum WorkerCommand {
         undo_store: UndoStore,
     },
     ClearCache,
+    /// Releases rebuildable metadata caches while idle/minimized without cancelling pending previews.
+    TrimCaches,
+    /// Refreshes file size & timestamps off the UI thread and invalidates stale metadata cache.
+    RefreshDisk {
+        snapshot: Arc<PreviewInputSnapshot>,
+    },
 }
 
 /// Events posted back to the Slint event loop via `invoke_from_event_loop`.
@@ -81,6 +99,9 @@ pub enum WorkerEvent {
         report: ExecutionReport,
         recorded_batch: Option<UndoBatchHeader>,
     },
+    DiskRefreshFinished {
+        updates: HashMap<u32, Option<(u64, i64, i64)>>,
+    },
     UndoFinished {
         report: ExecutionReport,
     },
@@ -90,8 +111,11 @@ type EventEmitter = Arc<dyn Fn(WorkerEvent) + Send + Sync>;
 
 /// Handle to the single lightweight background worker thread.
 pub struct BackgroundWorker {
-    tx: Sender<WorkerCommand>,
+    tx: Mutex<Option<SyncSender<WorkerCommand>>>,
+    latest_preview: Arc<Mutex<Option<PreviewJob>>>,
+    preview_notified: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
+    handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl BackgroundWorker {
@@ -103,24 +127,45 @@ impl BackgroundWorker {
     where
         F: Fn(WorkerEvent) + Send + Sync + 'static,
     {
-        let (tx, rx) = mpsc::channel::<WorkerCommand>();
+        let (tx, rx) = mpsc::sync_channel::<WorkerCommand>(WORKER_CHANNEL_CAPACITY);
+        let latest_preview = Arc::new(Mutex::new(None));
+        let preview_notified = Arc::new(AtomicBool::new(false));
         let generation = Arc::new(AtomicU64::new(0));
+
+        let slot_worker = Arc::clone(&latest_preview);
+        let notified_worker = Arc::clone(&preview_notified);
         let gen_worker = Arc::clone(&generation);
         let emit: EventEmitter = Arc::new(emit);
 
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("barenamer-worker".to_string())
-            .spawn(move || run_worker_loop(&rx, &gen_worker, &emit))?;
+            .spawn(move || {
+                run_worker_loop(&rx, &slot_worker, &notified_worker, &gen_worker, &emit);
+            })?;
 
-        Ok(Self { tx, generation })
+        Ok(Self {
+            tx: Mutex::new(Some(tx)),
+            latest_preview,
+            preview_notified,
+            generation,
+            handle: Mutex::new(Some(handle)),
+        })
     }
 
-    pub fn schedule_preview(&self, mut job: PreviewJob) -> u64 {
+    pub fn schedule_preview(&self, mut job: PreviewJob) {
         let gen_id = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         job.generation = gen_id;
-        // Channel only disconnects during shutdown when the worker thread has already exited.
-        drop(self.tx.send(WorkerCommand::RecomputePreview(job)));
-        gen_id
+        if let Ok(mut slot) = self.latest_preview.lock() {
+            *slot = Some(job);
+        }
+        // Coalesce rapid keystrokes into at most one wake token in the bounded command channel.
+        if !self.preview_notified.swap(true, Ordering::AcqRel)
+            && let Ok(guard) = self.tx.lock()
+            && let Some(tx) = guard.as_ref()
+            && tx.try_send(WorkerCommand::PreviewPending).is_err()
+        {
+            self.preview_notified.store(false, Ordering::Release);
+        }
     }
 
     pub fn current_generation(&self) -> u64 {
@@ -128,52 +173,130 @@ impl BackgroundWorker {
     }
 
     pub fn send(&self, cmd: WorkerCommand) {
-        drop(self.tx.send(cmd));
+        if let Ok(guard) = self.tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            // Bounded send; only disconnects after `shutdown()` drops the sender.
+            drop(tx.send(cmd));
+        }
+    }
+
+    /// Gracefully stops the worker thread by closing its command channel and joining it.
+    pub fn shutdown(&self) {
+        // Bump generation so any in-flight preview aborts immediately at its next check.
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut slot) = self.latest_preview.lock() {
+            *slot = None;
+        }
+        if let Ok(mut tx_slot) = self.tx.lock() {
+            drop(tx_slot.take());
+        }
+        if let Some(handle) = self.handle.lock().ok().and_then(|mut g| g.take()) {
+            drop(handle.join());
+        }
     }
 }
 
-fn run_worker_loop(rx: &Receiver<WorkerCommand>, gen_worker: &AtomicU64, emit: &EventEmitter) {
+impl Drop for BackgroundWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+enum NextWorkerAction {
+    Command(WorkerCommand),
+    RunPendingPreview,
+    Disconnected,
+}
+
+fn recv_next_action(
+    rx: &Receiver<WorkerCommand>,
+    pending_preview: Option<&PreviewJob>,
+) -> NextWorkerAction {
+    let Some(pending) = pending_preview else {
+        return match rx.recv() {
+            Ok(cmd) => NextWorkerAction::Command(cmd),
+            Err(_) => NextWorkerAction::Disconnected,
+        };
+    };
+    let wait = Duration::from_millis(pending.debounce_ms.clamp(20, 400));
+    match rx.recv_timeout(wait) {
+        Ok(cmd) => NextWorkerAction::Command(cmd),
+        Err(RecvTimeoutError::Timeout) => NextWorkerAction::RunPendingPreview,
+        Err(RecvTimeoutError::Disconnected) => NextWorkerAction::Disconnected,
+    }
+}
+
+fn run_worker_loop(
+    rx: &Receiver<WorkerCommand>,
+    latest_preview: &Mutex<Option<PreviewJob>>,
+    preview_notified: &AtomicBool,
+    gen_worker: &AtomicU64,
+    emit: &EventEmitter,
+) {
     let mut meta_cache = MetadataCache::new();
     let mut pending_preview: Option<PreviewJob> = None;
 
     loop {
-        let cmd = match pending_preview.as_ref() {
-            Some(pending) => {
-                let wait = Duration::from_millis(pending.debounce_ms.clamp(20, 400));
-                match rx.recv_timeout(wait) {
-                    Ok(cmd) => cmd,
-                    Err(RecvTimeoutError::Timeout) => {
-                        if let Some(job) = pending_preview.take() {
-                            run_preview_job(&job, gen_worker, &mut meta_cache, emit.as_ref());
-                        }
-                        continue;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
+        match recv_next_action(rx, pending_preview.as_ref()) {
+            NextWorkerAction::Disconnected => break,
+            NextWorkerAction::RunPendingPreview => {
+                run_pending_preview(&mut pending_preview, gen_worker, &mut meta_cache, emit);
             }
-            None => match rx.recv() {
-                Ok(cmd) => cmd,
-                Err(_) => break,
-            },
-        };
+            NextWorkerAction::Command(cmd) => dispatch_worker_command(
+                cmd,
+                latest_preview,
+                preview_notified,
+                &mut pending_preview,
+                &mut meta_cache,
+                emit,
+            ),
+        }
+    }
+}
 
-        dispatch_worker_command(cmd, &mut pending_preview, &mut meta_cache, emit);
+fn run_pending_preview(
+    pending_preview: &mut Option<PreviewJob>,
+    gen_worker: &AtomicU64,
+    meta_cache: &mut MetadataCache,
+    emit: &EventEmitter,
+) {
+    if let Some(job) = pending_preview.take() {
+        run_preview_job(&job, gen_worker, meta_cache, emit.as_ref());
     }
 }
 
 fn dispatch_worker_command(
     cmd: WorkerCommand,
+    latest_preview: &Mutex<Option<PreviewJob>>,
+    preview_notified: &AtomicBool,
     pending_preview: &mut Option<PreviewJob>,
     meta_cache: &mut MetadataCache,
     emit: &EventEmitter,
 ) {
     match cmd {
-        WorkerCommand::RecomputePreview(job) => {
-            *pending_preview = Some(job);
+        WorkerCommand::PreviewPending => {
+            preview_notified.store(false, Ordering::Release);
+            if let Ok(mut slot) = latest_preview.lock()
+                && let Some(job) = slot.take()
+            {
+                *pending_preview = Some(job);
+            }
         }
         WorkerCommand::ClearCache => {
             *pending_preview = None;
+            if let Ok(mut slot) = latest_preview.lock() {
+                *slot = None;
+            }
             meta_cache.clear_and_shrink();
+        }
+        WorkerCommand::TrimCaches => {
+            meta_cache.clear_and_shrink();
+        }
+        WorkerCommand::RefreshDisk { snapshot } => {
+            meta_cache.clear_and_shrink();
+            let updates = collect_disk_refresh(&snapshot);
+            emit(WorkerEvent::DiskRefreshFinished { updates });
         }
         WorkerCommand::ScanPathsIncremental {
             inputs,
@@ -195,6 +318,29 @@ fn dispatch_worker_command(
             undo_store,
         } => execute_undo_cmd(&batch, &selected_indices, &undo_store, emit),
     }
+}
+
+fn collect_disk_refresh(snapshot: &PreviewInputSnapshot) -> HashMap<u32, Option<(u64, i64, i64)>> {
+    let mut updates = HashMap::with_capacity(snapshot.entries.len());
+    for entry in &snapshot.entries {
+        let full = entry.full_path(&snapshot.dirs);
+        let refreshed = std::fs::metadata(&full).ok().map(|meta| {
+            let size = if meta.is_dir() { 0 } else { meta.len() };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(system_time_to_unix_secs)
+                .unwrap_or(entry.modified_secs);
+            let created = meta
+                .created()
+                .ok()
+                .and_then(system_time_to_unix_secs)
+                .unwrap_or(entry.created_secs);
+            (size, modified, created)
+        });
+        updates.insert(entry.id, refreshed);
+    }
+    updates
 }
 
 fn execute_batch_cmd(
@@ -247,7 +393,7 @@ fn run_preview_job(
     meta_cache: &mut MetadataCache,
     emit: &(dyn Fn(WorkerEvent) + Send + Sync),
 ) {
-    if gen_atom.load(Ordering::Relaxed) != job.generation {
+    if is_stale_generation(gen_atom, job.generation) {
         return;
     }
 
@@ -264,7 +410,49 @@ fn run_preview_job(
         Err(_) => return,
     };
 
-    let overrides_ref = (!job.manual_overrides.is_empty()).then_some(&job.manual_overrides);
+    let Some(mut previews) = evaluate_preview_batch(&compiled, job, gen_atom, meta_cache) else {
+        return;
+    };
+    if is_stale_generation(gen_atom, job.generation) {
+        return;
+    }
+
+    let mut stats = resolve_collisions_with_options(
+        &job.snapshot.entries,
+        &job.snapshot.dirs,
+        &mut previews,
+        job.mode,
+        job.target_dir.as_deref(),
+        job.policy,
+        job.check_disk,
+        &job.collision_options,
+    );
+    stats.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    if is_stale_generation(gen_atom, job.generation) {
+        return;
+    }
+    emit(WorkerEvent::PreviewReady {
+        generation: job.generation,
+        previews,
+        stats,
+        regex_error: None,
+    });
+}
+
+#[inline]
+fn is_stale_generation(gen_atom: &AtomicU64, expected: u64) -> bool {
+    gen_atom.load(Ordering::Relaxed) != expected
+}
+
+fn evaluate_preview_batch(
+    compiled: &CompiledPipeline,
+    job: &PreviewJob,
+    gen_atom: &AtomicU64,
+    meta_cache: &mut MetadataCache,
+) -> Option<Vec<PreviewResult>> {
+    let overrides_ref =
+        (!job.snapshot.manual_overrides.is_empty()).then_some(&job.snapshot.manual_overrides);
     let dynamic_target_dir = (job.mode != BatchMode::Rename)
         .then(|| job.target_dir.as_deref().and_then(|p| p.to_str()))
         .flatten();
@@ -275,38 +463,12 @@ fn run_preview_job(
         dynamic_target_dir,
         csv_table: job.csv_table.as_deref(),
     };
-    let Some(mut previews) =
-        compiled.evaluate_batch_extended(&job.entries, &job.dirs, meta_cache, &eval_opts)
-    else {
-        return;
-    };
-
-    if gen_atom.load(Ordering::Relaxed) != job.generation {
-        return;
-    }
-
-    let mut stats = resolve_collisions_with_options(
-        &job.entries,
-        &job.dirs,
-        &mut previews,
-        job.mode,
-        job.target_dir.as_deref(),
-        job.policy,
-        job.check_disk,
-        &job.collision_options,
-    );
-    stats.elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-    if gen_atom.load(Ordering::Relaxed) != job.generation {
-        return;
-    }
-
-    emit(WorkerEvent::PreviewReady {
-        generation: job.generation,
-        previews,
-        stats,
-        regex_error: None,
-    });
+    compiled.evaluate_batch_extended(
+        &job.snapshot.entries,
+        &job.snapshot.dirs,
+        meta_cache,
+        &eval_opts,
+    )
 }
 
 fn emit_regex_error_preview(
@@ -316,10 +478,15 @@ fn emit_regex_error_preview(
     t0: Instant,
     emit: &(dyn Fn(WorkerEvent) + Send + Sync),
 ) {
-    let previews = vec![PreviewResult::default(); job.entries.len()];
+    let previews = vec![PreviewResult::default(); job.snapshot.entries.len()];
     let stats = PreviewStats {
-        total: job.entries.len(),
-        enabled: job.entries.iter().filter(|e| e.is_enabled()).count(),
+        total: job.snapshot.entries.len(),
+        enabled: job
+            .snapshot
+            .entries
+            .iter()
+            .filter(|e| e.is_enabled())
+            .count(),
         elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
         ..PreviewStats::default()
     };

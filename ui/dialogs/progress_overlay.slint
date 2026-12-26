@@ -1,0 +1,136 @@
+// Progress & failure report modal overlay for batch execution and undo.
+
+import { ListView } from "std-widgets.slint";
+import { BaTokens } from "../tokens.slint";
+import { FailureItem } from "../types.slint";
+import { BaFlatButton, BaModalFrame } from "../components.slint";
+
+export component ProgressOverlay inherits BaModalFrame {
+    in property <string> title: "正在執行批處理…";
+    in property <string> message: "";
+    in property <float> progress: 0.0;
+    in property <bool> done: false;
+    in property <bool> can-cancel: false;
+    in property <bool> cancelling: false;
+    in property <bool> can-quick-undo: false;
+    in property <bool> can-retry-failed: false;
+    in property <[FailureItem]> failures;
+    callback close();
+    callback cancel-batch();
+    callback quick-undo();
+    callback retry-failed-only();
+
+    dialog-width: root.failures.length > 0 ? 560px : 440px;
+    dialog-height: root.failures.length > 0 ? 360px : 0px;
+    card-bg: BaTokens.paper-bg;
+
+    VerticalLayout {
+        vertical-stretch: root.failures.length > 0 ? 1 : 0;
+        padding: 20px;
+        spacing: 12px;
+        alignment: stretch;
+
+        Text {
+            text: root.title;
+            font-family: BaTokens.font-ui;
+            font-size: BaTokens.font-title;
+            font-weight: 800;
+            color: BaTokens.navy;
+        }
+
+        Rectangle {
+            height: 8px;
+            background: #E2EAF0;
+            Rectangle {
+                x: 0;
+                height: 100%;
+                width: parent.width * max(0.0, min(1.0, root.progress));
+                background: BaTokens.cyan;
+            }
+        }
+
+        Text {
+            text: root.message;
+            font-family: BaTokens.font-ui;
+            font-size: 12px;
+            color: BaTokens.muted;
+            wrap: word-wrap;
+        }
+
+        if root.failures.length > 0 : Rectangle {
+            vertical-stretch: 1;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: BaTokens.status-err-border;
+            background: BaTokens.status-err-bg;
+            clip: true;
+
+            ListView {
+                for f in root.failures : Rectangle {
+                    height: 28px;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        Text {
+                            width: 190px;
+                            text: f.file-name;
+                            font-family: BaTokens.font-mono;
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: BaTokens.status-err-fg;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: f.reason;
+                            font-family: BaTokens.font-ui;
+                            font-size: 11px;
+                            color: BaTokens.ink;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        if !root.done && root.can-cancel : HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            BaFlatButton {
+                text: root.cancelling ? "正在安全中止…" : "取消執行";
+                variant: 0;
+                height: 32px;
+                min-width: 96px;
+                enabled: !root.cancelling;
+                clicked => { root.cancel-batch(); }
+            }
+        }
+
+        if root.done : HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            if root.can-retry-failed : BaFlatButton {
+                text: "僅保留失敗項重試";
+                variant: 1;
+                height: 32px;
+                clicked => { root.retry-failed-only(); }
+            }
+            if root.can-quick-undo : BaFlatButton {
+                text: "立即撤銷本次";
+                variant: 0;
+                height: 32px;
+                clicked => { root.quick-undo(); }
+            }
+            BaFlatButton {
+                text: "確定";
+                variant: 2;
+                height: 32px;
+                min-width: 78px;
+                clicked => { root.close(); }
+            }
+        }
+    }
+}

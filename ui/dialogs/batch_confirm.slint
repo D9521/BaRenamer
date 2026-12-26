@@ -1,0 +1,85 @@
+// Batch execution confirmation dialog.
+
+import { BaTokens } from "../tokens.slint";
+import {
+    BaCheckbox,
+    BaDialogFooter,
+    BaDialogHeader,
+    BaFlatButton,
+    BaModalFrame,
+    BaSkewButton,
+} from "../components.slint";
+
+export component BatchConfirmDialog inherits BaModalFrame {
+    in property <string> mode-label: "重新命名";
+    in property <int> change-count: 0;
+    in property <string> target-info: "";
+    in-out property <bool> skip-future-confirm: false;
+
+    callback cancel();
+    callback confirm(bool);
+
+    dialog-width: 460px;
+
+    BaDialogHeader {
+        title: "確認執行批處理";
+        show-close: false;
+        underline-width: 44px;
+    }
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+
+        Text {
+            text: "即將以「" + root.mode-label + "」模式處理 " + root.change-count + " 個檔案／資料夾。";
+            font-family: BaTokens.font-ui;
+            font-size: 13px;
+            font-weight: 700;
+            color: BaTokens.ink;
+            wrap: word-wrap;
+        }
+
+        if root.target-info != "" : Text {
+            text: "目標目錄：" + root.target-info;
+            font-family: BaTokens.font-mono;
+            font-size: 11.5px;
+            color: BaTokens.muted;
+            overflow: elide;
+        }
+
+        Text {
+            text: "系統將自動啟用雙階段防環路保護並寫入撤銷日誌，事後可隨時於「批次撤銷」視窗精準還原。";
+            font-family: BaTokens.font-ui;
+            font-size: 11.5px;
+            color: BaTokens.muted;
+            wrap: word-wrap;
+        }
+
+        BaCheckbox {
+            label: "下次直接執行，不再顯示此確認視窗";
+            checked: root.skip-future-confirm;
+            toggled(v) => { root.skip-future-confirm = v; }
+        }
+    }
+
+    BaDialogFooter {
+        Rectangle { horizontal-stretch: 1; background: transparent; }
+
+        BaFlatButton {
+            text: "取消";
+            variant: 0;
+            height: 32px;
+            min-width: 72px;
+            clicked => { root.cancel(); }
+        }
+        BaSkewButton {
+            text: "確認開始";
+            show-play: true;
+            variant: 0;
+            width: 124px;
+            height: 32px;
+            clicked => { root.confirm(root.skip-future-confirm); }
+        }
+    }
+}

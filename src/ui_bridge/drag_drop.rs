@@ -58,17 +58,20 @@ pub fn apply_saved_window_geometry<C: ComponentHandle>(app: &C, config: &AppConf
     });
 }
 
-/// Installs native Windows file/folder drop + geometry tracking + close hook on `window`.
-pub fn attach_window_hooks<C, FDrop, FGeom, FClose>(
+/// Installs native Windows file/folder drop + geometry tracking + minimize/hide cache trim
+/// + close guard hooks on `window`.
+pub fn attach_window_hooks<C, FDrop, FGeom, FMin, FClose>(
     app: &C,
     on_dropped: FDrop,
     on_geometry: FGeom,
+    on_minimized: FMin,
     on_close: FClose,
 ) where
     C: ComponentHandle,
     FDrop: Fn(PathBuf) + 'static,
     FGeom: Fn(WindowGeometry) + 'static,
-    FClose: Fn() + 'static,
+    FMin: Fn() + 'static,
+    FClose: Fn() -> bool + 'static,
 {
     let window: &Window = app.window();
     window.on_winit_window_event(move |slint_win, event| match event {
@@ -76,29 +79,50 @@ pub fn attach_window_hooks<C, FDrop, FGeom, FClose>(
             on_dropped(path.clone());
             EventResult::PreventDefault
         }
-        WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-            let maximized = slint_win.is_maximized();
-            let scale = slint_win.scale_factor().max(0.5);
-            let inner = slint_win.size();
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "window pixel dimensions are well within exact f32 mantissa range"
-            )]
-            let (logical_w, logical_h) = (inner.width as f32 / scale, inner.height as f32 / scale);
-            let pos = slint_win.position();
-            on_geometry(WindowGeometry {
-                width: logical_w,
-                height: logical_h,
-                x: Some(pos.x),
-                y: Some(pos.y),
-                maximized,
-            });
+        WindowEvent::Occluded(true) => {
+            on_minimized();
+            EventResult::Propagate
+        }
+        WindowEvent::Resized(size) => {
+            if size.width == 0 || size.height == 0 || slint_win.is_minimized() {
+                on_minimized();
+                return EventResult::Propagate;
+            }
+            emit_window_geometry(slint_win, &on_geometry);
+            EventResult::Propagate
+        }
+        WindowEvent::Moved(_) => {
+            if !slint_win.is_minimized() {
+                emit_window_geometry(slint_win, &on_geometry);
+            }
             EventResult::Propagate
         }
         WindowEvent::CloseRequested => {
-            on_close();
-            EventResult::Propagate
+            if on_close() {
+                EventResult::Propagate
+            } else {
+                EventResult::PreventDefault
+            }
         }
         _ => EventResult::Propagate,
+    });
+}
+
+fn emit_window_geometry<FGeom: Fn(WindowGeometry)>(slint_win: &Window, on_geometry: &FGeom) {
+    let maximized = slint_win.is_maximized();
+    let scale = slint_win.scale_factor().max(0.5);
+    let inner = slint_win.size();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "window pixel dimensions are well within exact f32 mantissa range"
+    )]
+    let (logical_w, logical_h) = (inner.width as f32 / scale, inner.height as f32 / scale);
+    let pos = slint_win.position();
+    on_geometry(WindowGeometry {
+        width: logical_w,
+        height: logical_h,
+        x: Some(pos.x),
+        y: Some(pos.y),
+        maximized,
     });
 }

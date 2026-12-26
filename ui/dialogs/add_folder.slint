@@ -1,0 +1,90 @@
+// Folder import options dialog.
+
+import { BaTokens } from "../tokens.slint";
+import {
+    BaCheckbox,
+    BaDialogFooter,
+    BaDialogHeader,
+    BaFlatButton,
+    BaInput,
+    BaModalFrame,
+    BaSegmentBar,
+    BaSkewButton,
+} from "../components.slint";
+
+export component AddFolderDialog inherits BaModalFrame {
+    in-out property <bool> recursive: true;
+    in-out property <string> extensions: "";
+    in-out property <int> import-mode: 0; // 0=Files only, 1=Folders only, 2=Both
+
+    callback cancel();
+    callback confirm(bool, string, int);
+
+    dialog-width: 450px;
+
+    BaDialogHeader {
+        title: "加入資料夾選項";
+        show-close: false;
+        underline-width: 44px;
+    }
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+
+        BaCheckbox {
+            label: "遞迴掃描所有子資料夾";
+            checked: root.recursive;
+            toggled(v) => { root.recursive = v; }
+        }
+
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "副檔名過濾（留空匯入全部，例如：jpg, png, mp4）：";
+                font-family: BaTokens.font-ui;
+                font-size: BaTokens.font-small;
+                color: BaTokens.ink;
+            }
+            BaInput {
+                text <=> root.extensions;
+                placeholder: "jpg, png, raw";
+                mono: true;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "匯入目標類型：";
+                font-family: BaTokens.font-ui;
+                font-size: BaTokens.font-small;
+                color: BaTokens.ink;
+            }
+            BaSegmentBar {
+                options: ["僅檔案", "僅資料夾", "檔案與資料夾"];
+                selected: root.import-mode;
+                changed(v) => { root.import-mode = v; }
+            }
+        }
+    }
+
+    BaDialogFooter {
+        Rectangle { horizontal-stretch: 1; background: transparent; }
+
+        BaFlatButton {
+            text: "取消";
+            variant: 0;
+            height: 32px;
+            min-width: 72px;
+            clicked => { root.cancel(); }
+        }
+        BaSkewButton {
+            text: "選擇資料夾…";
+            variant: 1;
+            width: 124px;
+            height: 32px;
+            clicked => { root.confirm(root.recursive, root.extensions, root.import-mode); }
+        }
+    }
+}

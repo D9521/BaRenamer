@@ -1,0 +1,111 @@
+// Settings Tabs 2 & 3: Folder import/scan defaults and Undo/Performance controls.
+
+import { BaTokens } from "../../tokens.slint";
+import { SettingsData } from "../../types.slint";
+import { BaFlatButton, BaSegmentBar } from "../../components.slint";
+import { SettingCard, SettingGroupTitle, SettingSwitchRow } from "primitives.slint";
+
+export component SettingsTabImport inherits SettingCard {
+    in-out property <SettingsData> draft;
+
+    SettingGroupTitle { title: "拖放與右鍵匯入預設規則"; }
+
+    SettingSwitchRow {
+        title: "拖放或右鍵匯入資料夾時遞迴掃描子目錄";
+        help: "關閉後僅匯入該資料夾最上層項目；透過「+ 資料夾」按鈕時仍可單次覆寫。";
+        checked: root.draft.drop-recursive;
+        toggled(v) => { root.draft.drop-recursive = v; }
+    }
+
+    SettingSwitchRow {
+        title: "拖放資料夾時同時匯入子資料夾本身";
+        help: "開啟後可在同一列表中同時重命名檔案與子資料夾名稱。";
+        checked: root.draft.drop-include-dirs;
+        toggled(v) => { root.draft.drop-include-dirs = v; }
+    }
+
+    SettingSwitchRow {
+        title: "自動忽略系統檔與隱藏檔";
+        help: "掃描資料夾時自動排除 Thumbs.db、desktop.ini、.DS_Store 及 Windows 隱藏／系統屬性檔案。";
+        checked: root.draft.ignore-system-hidden;
+        toggled(v) => { root.draft.ignore-system-hidden = v; }
+    }
+}
+
+export component SettingsTabUndoPerf inherits SettingCard {
+    in-out property <SettingsData> draft;
+
+    callback open-undo-folder();
+    callback clear-undo-history();
+
+    content-spacing: 10px;
+
+    SettingGroupTitle { title: "撤銷日誌與效能控制"; }
+
+    SettingSwitchRow {
+        title: "預覽時即時檢查磁碟既有檔案衝突";
+        help: "處理 NAS／網路磁碟或數萬筆跨目錄檔案時可暫時關閉即時檢查（開始批處理前仍會強制做完整磁碟安全檢查）。";
+        checked: root.draft.live-disk-check;
+        toggled(v) => { root.draft.live-disk-check = v; }
+    }
+
+    Text {
+        text: "參數輸入預覽防抖延遲（毫秒）：";
+        font-family: BaTokens.font-ui;
+        font-size: 11.5px;
+        color: BaTokens.ink;
+    }
+    BaSegmentBar {
+        options: ["50 ms (極速)", "70 ms (預設)", "150 ms (省電)"];
+        selected: root.draft.debounce-ms <= 55 ? 0 : (root.draft.debounce-ms >= 120 ? 2 : 1);
+        changed(v) => {
+            root.draft.debounce-ms = v == 0 ? 50 : (v == 2 ? 150 : 70);
+        }
+    }
+
+    Rectangle { height: 1px; background: #E5EDF2; }
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 5px;
+            Text { text: "Undo 最大保留批次"; font-size: 11.5px; color: BaTokens.ink; font-family: BaTokens.font-ui; }
+            BaSegmentBar {
+                height: 28px;
+                options: ["20 次", "50 次", "100 次"];
+                selected: root.draft.undo-max-batches <= 25 ? 0 : (root.draft.undo-max-batches >= 80 ? 2 : 1);
+                changed(v) => { root.draft.undo-max-batches = v == 0 ? 20 : (v == 2 ? 100 : 50); }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 5px;
+            Text { text: "Undo 保留天數"; font-size: 11.5px; color: BaTokens.ink; font-family: BaTokens.font-ui; }
+            BaSegmentBar {
+                height: 28px;
+                options: ["7 天", "30 天", "90 天"];
+                selected: root.draft.undo-retention-days <= 10 ? 0 : (root.draft.undo-retention-days >= 60 ? 2 : 1);
+                changed(v) => { root.draft.undo-retention-days = v == 0 ? 7 : (v == 2 ? 90 : 30); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-top: 6px;
+        spacing: 10px;
+        alignment: start;
+        BaFlatButton {
+            text: "開啟日誌資料夾";
+            variant: 1;
+            height: 30px;
+            clicked => { root.open-undo-folder(); }
+        }
+        BaFlatButton {
+            text: "清除全部歷史撤銷日誌";
+            variant: 0;
+            height: 30px;
+            clicked => { root.clear-undo-history(); }
+        }
+    }
+}

@@ -4,10 +4,14 @@
 
 use crate::core::collision::{normalize_dir_key, normalize_name_key};
 use crate::core::model::{DirPool, FileEntry};
+use crate::core::util::normalized_path_key;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_SCAN_DEPTH: usize = 128;
+const MAX_SCAN_ITEMS: usize = 500_000;
 
 /// Options controlling how dropped or selected folders are scanned.
 #[expect(
@@ -123,9 +127,12 @@ pub fn scan_paths_incremental<S: std::hash::BuildHasher>(
     existing: &mut HashSet<(String, String), S>,
 ) -> Vec<ScannedItem> {
     let mut out = Vec::new();
-    let mut dir_stack: Vec<PathBuf> = Vec::new();
+    let mut dir_stack: Vec<(PathBuf, usize)> = Vec::new();
 
     for input in inputs {
+        if out.len() >= MAX_SCAN_ITEMS {
+            break;
+        }
         let Ok(meta) = fs::metadata(input) else {
             continue;
         };
@@ -145,12 +152,15 @@ pub fn scan_paths_incremental<S: std::hash::BuildHasher>(
                 out.push(item);
             }
         } else {
-            dir_stack.push(input.clone());
+            dir_stack.push((input.clone(), 0));
         }
     }
 
-    while let Some(folder) = dir_stack.pop() {
-        scan_directory_children(&folder, options, existing, &mut out, &mut dir_stack);
+    while let Some((folder, depth)) = dir_stack.pop() {
+        if out.len() >= MAX_SCAN_ITEMS {
+            break;
+        }
+        scan_directory_children(&folder, depth, options, existing, &mut out, &mut dir_stack);
     }
 
     out
@@ -158,10 +168,11 @@ pub fn scan_paths_incremental<S: std::hash::BuildHasher>(
 
 fn scan_directory_children<S: std::hash::BuildHasher>(
     folder: &Path,
+    depth: usize,
     options: &ScanOptions,
     existing: &mut HashSet<(String, String), S>,
     out: &mut Vec<ScannedItem>,
-    dir_stack: &mut Vec<PathBuf>,
+    dir_stack: &mut Vec<(PathBuf, usize)>,
 ) {
     let Ok(read_dir) = fs::read_dir(folder) else {
         return;
@@ -170,6 +181,9 @@ fn scan_directory_children<S: std::hash::BuildHasher>(
     children.sort();
 
     for child in children {
+        if out.len() >= MAX_SCAN_ITEMS {
+            break;
+        }
         let Ok(meta) = fs::symlink_metadata(&child) else {
             continue;
         };
@@ -183,8 +197,11 @@ fn scan_directory_children<S: std::hash::BuildHasher>(
             {
                 out.push(item);
             }
-            if options.recursive && !is_ignored_dir(&child, &meta, options) {
-                dir_stack.push(child);
+            if options.recursive
+                && depth < MAX_SCAN_DEPTH
+                && !is_ignored_dir(&child, &meta, options)
+            {
+                dir_stack.push((child, depth + 1));
             }
         } else if meta.is_file()
             && options.include_files
@@ -212,8 +229,7 @@ fn build_scanned_item<S: std::hash::BuildHasher>(
     }
 
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    let dedup_key = (normalize_dir_key(parent), normalize_name_key(&name));
-    if !existing.insert(dedup_key) {
+    if !existing.insert(normalized_path_key(path)) {
         return None;
     }
 
@@ -239,7 +255,9 @@ fn build_scanned_item<S: std::hash::BuildHasher>(
     })
 }
 
-fn system_time_to_unix_secs(time: SystemTime) -> Option<i64> {
+/// Converts a `SystemTime` to Unix timestamp seconds (returning `None` for pre-epoch times).
+#[must_use]
+pub fn system_time_to_unix_secs(time: SystemTime) -> Option<i64> {
     let dur = time.duration_since(UNIX_EPOCH).ok()?;
     i64::try_from(dur.as_secs()).ok()
 }

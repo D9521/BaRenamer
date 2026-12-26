@@ -1,0 +1,292 @@
+// Lightweight BA-style buttons, section badges, and quick tag chips.
+
+import { BaTokens } from "../tokens.slint";
+import {
+    BaChevronIcon,
+    BaCloseIcon,
+    BaPlayIcon,
+    BaRedoIcon,
+    BaUndoIcon,
+} from "icons.slint";
+
+// 10-degree slanted BA action button for primary static skeleton actions (e.g. Start Batch).
+export component BaSkewButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> show-play: false;
+    // variant: 0 = yellow (confirm/start batch), 1 = cyan (primary), 2 = pale (secondary)
+    in property <int> variant: 0;
+    callback clicked();
+
+    height: 32px;
+    width: 128px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: transparent;
+
+    property <color> fill-color: !root.enabled
+        ? BaTokens.disabled-bg
+        : root.variant == 0
+            ? (ta.pressed ? BaTokens.btn-yellow-active : ta.has-hover ? BaTokens.btn-yellow-hover : BaTokens.btn-yellow)
+            : root.variant == 1
+                ? (ta.pressed ? BaTokens.cyan-active : ta.has-hover ? BaTokens.cyan-hover : BaTokens.cyan)
+                : (ta.pressed ? BaTokens.btn-pale-active : ta.has-hover ? BaTokens.btn-pale-hover : BaTokens.btn-pale);
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: max(1, root.width / 1px);
+        viewbox-height: max(1, root.height / 1px);
+        fill: root.fill-color;
+        stroke: !root.enabled ? BaTokens.line : (root.variant == 0 ? #D9AD1E : BaTokens.navy);
+        stroke-width: 1px;
+
+        MoveTo { x: 6; y: 0.5; }
+        LineTo { x: max(7, root.width / 1px - 0.5); y: 0.5; }
+        LineTo { x: max(1, root.width / 1px - 6.5); y: max(1, root.height / 1px - 0.5); }
+        LineTo { x: 0.5; y: max(1, root.height / 1px - 0.5); }
+        Close {}
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        if root.show-play : Rectangle {
+            width: 10px;
+            BaPlayIcon {
+                y: (parent.height - self.height) / 2;
+                icon-color: !root.enabled ? BaTokens.disabled-fg : BaTokens.navy;
+            }
+        }
+        Text {
+            text: root.text;
+            font-family: BaTokens.font-ui;
+            font-size: 13px;
+            font-weight: 700;
+            color: !root.enabled ? BaTokens.disabled-fg : BaTokens.navy;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 0-degree flat crisp BA button for dense desktop toolbars and cards.
+export component BaFlatButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> active: false;
+    // variant: 0 = white, 1 = pale, 2 = cyan
+    in property <int> variant: 0;
+    // icon-kind: 0 = none, 1 = undo, 2 = redo
+    in property <int> icon-kind: 0;
+    in property <length> font-size: BaTokens.font-body;
+    in property <length> pad-x: 9px;
+    callback clicked();
+
+    height: 30px;
+    min-width: 30px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: BaTokens.radius-sm;
+    border-width: 1px;
+    border-color: !root.enabled
+        ? BaTokens.line
+        : root.active
+            ? BaTokens.navy
+            : BaTokens.input-border;
+    background: !root.enabled
+        ? BaTokens.disabled-bg
+        : (root.active || root.variant == 2)
+            ? (ta.pressed ? BaTokens.cyan-active : ta.has-hover ? BaTokens.cyan-hover : BaTokens.cyan)
+            : root.variant == 1
+                ? (ta.pressed ? BaTokens.btn-pale-active : ta.has-hover ? BaTokens.btn-pale-hover : BaTokens.btn-pale)
+                : (ta.pressed ? BaTokens.btn-white-active : ta.has-hover ? BaTokens.btn-white-hover : BaTokens.btn-white);
+
+    HorizontalLayout {
+        padding-left: root.pad-x;
+        padding-right: root.pad-x;
+        spacing: root.icon-kind != 0 && root.text != "" ? 4px : 0px;
+        alignment: center;
+        if root.icon-kind == 1 : Rectangle {
+            width: 12px;
+            BaUndoIcon {
+                y: (parent.height - self.height) / 2;
+                icon-color: !root.enabled ? BaTokens.disabled-fg : BaTokens.ink;
+            }
+        }
+        if root.icon-kind == 2 : Rectangle {
+            width: 12px;
+            BaRedoIcon {
+                y: (parent.height - self.height) / 2;
+                icon-color: !root.enabled ? BaTokens.disabled-fg : BaTokens.ink;
+            }
+        }
+        if root.text != "" : Text {
+            text: root.text;
+            font-family: BaTokens.font-ui;
+            font-size: root.font-size;
+            font-weight: root.active || root.variant == 2 ? 700 : 600;
+            color: !root.enabled ? BaTokens.disabled-fg : BaTokens.ink;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Compact mini button for card controls (up / down / dup / collapse / delete) with vector icons.
+export component BaMiniButton inherits Rectangle {
+    in property <string> text: "";
+    // icon-kind: 0=text, 1=chevron-down, 3=close-x, 4=chevron-up
+    in property <int> icon-kind: 0;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 24px;
+    height: 22px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: BaTokens.radius-sm;
+    border-width: 1px;
+    border-color: ta.has-hover && root.enabled ? BaTokens.input-border : transparent;
+    background: !root.enabled
+        ? transparent
+        : ta.pressed
+            ? BaTokens.btn-pale-active
+            : ta.has-hover
+                ? BaTokens.btn-pale
+                : transparent;
+
+    if root.icon-kind == 0 : Text {
+        text: root.text;
+        font-family: BaTokens.font-ui;
+        font-size: 11px;
+        font-weight: 700;
+        color: !root.enabled ? BaTokens.disabled-fg : BaTokens.icon;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.icon-kind == 1 : BaChevronIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        dir: 0;
+        icon-color: !root.enabled ? BaTokens.disabled-fg : BaTokens.icon;
+    }
+    if root.icon-kind == 3 : BaCloseIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon-color: !root.enabled ? BaTokens.disabled-fg : BaTokens.icon;
+    }
+    if root.icon-kind == 4 : BaChevronIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        dir: 2;
+        icon-color: !root.enabled ? BaTokens.disabled-fg : BaTokens.icon;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Low-frequency BA section badge: 10-degree deep navy plate with 4px cyan left bar.
+export component BaSectionBadge inherits Rectangle {
+    in property <string> text;
+    height: 26px;
+    min-width: 72px;
+    background: transparent;
+    clip: true;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: max(1, root.width / 1px);
+        viewbox-height: max(1, root.height / 1px);
+        fill: BaTokens.navy;
+
+        MoveTo { x: 5; y: 0; }
+        LineTo { x: max(6, root.width / 1px); y: 0; }
+        LineTo { x: max(1, root.width / 1px - 5); y: max(1, root.height / 1px); }
+        LineTo { x: 0; y: max(1, root.height / 1px); }
+        Close {}
+    }
+
+    Path {
+        width: 12px;
+        height: 100%;
+        x: 0;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 12;
+        viewbox-height: max(1, root.height / 1px);
+        fill: BaTokens.cyan;
+
+        MoveTo { x: 5; y: 0; }
+        LineTo { x: 9.5; y: 0; }
+        LineTo { x: 4.5; y: max(1, root.height / 1px); }
+        LineTo { x: 0; y: max(1, root.height / 1px); }
+        Close {}
+    }
+
+    Text {
+        x: 14px;
+        width: max(0px, root.width - 20px);
+        height: 100%;
+        text: root.text;
+        font-family: BaTokens.font-ui;
+        font-size: BaTokens.font-section;
+        font-weight: 700;
+        color: #FFFFFF;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Clickable chip button for quick tag insertion (BA pale fill).
+export component BaTagChip inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    height: 22px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: BaTokens.radius-sm;
+    border-width: 1px;
+    border-color: BaTokens.line;
+    background: ta.pressed ? BaTokens.cyan : ta.has-hover ? BaTokens.btn-pale-hover : BaTokens.btn-pale;
+    clip: true;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.text;
+            font-family: BaTokens.font-mono;
+            font-size: 10.5px;
+            color: BaTokens.navy;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

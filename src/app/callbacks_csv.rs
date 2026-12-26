@@ -3,10 +3,9 @@
 use crate::AppWindow;
 use crate::app::state::AppState;
 use crate::ui_bridge::file_dialog;
-use barenamer::core::csv_io::{CsvMatchMode, CsvTable, export_preview_csv};
+use barenamer::core::csv_io::{CsvMatchMode, CsvTable, export_preview_csv, read_csv_file_bounded};
 use slint::ComponentHandle;
 use std::cell::RefCell;
-use std::fs;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -39,6 +38,11 @@ fn wire_csv_dialog_open_and_clear(app: &AppWindow, state: &Rc<RefCell<AppState>>
 }
 
 fn wire_csv_import_and_options(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    wire_csv_import_callback(app, state);
+    wire_csv_options_callback(app, state);
+}
+
+fn wire_csv_import_callback(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_csv_import(move || {
@@ -46,7 +50,7 @@ fn wire_csv_import_and_options(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         let Some(path) = file_dialog::pick_csv_file("匯入 CSV / TSV 表格檔案") else {
             return;
         };
-        let raw_text = match fs::read_to_string(&path) {
+        let raw_text = match read_csv_file_bounded(&path) {
             Ok(t) => t,
             Err(e) => {
                 st.borrow().show_toast(&w, format!("讀取 CSV 失敗：{e}"));
@@ -74,17 +78,30 @@ fn wire_csv_import_and_options(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             format!("已匯入 CSV（{rows} 列 × {cols} 欄），可使用 <CSV:1> 等標籤"),
         );
     });
+}
 
+fn wire_csv_options_callback(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_csv_options_changed(move |has_header, mode_int| {
         let Some(w) = weak.upgrade() else { return };
         let mut s = st.borrow_mut();
-        let Some((name, raw)) = s.csv_raw_source.clone() else {
+        let match_mode = csv_match_mode_from_int(mode_int);
+
+        // Reuse the already-parsed table when only `match_mode` changed (no re-parse or raw clone).
+        if let Some(table_arc) = s.csv_table.as_mut()
+            && table_arc.has_header == has_header
+        {
+            Arc::make_mut(table_arc).set_match_mode(match_mode);
+            s.sync_csv_to_ui(&w);
+            s.trigger_preview();
+            return;
+        }
+
+        let Some((name, raw)) = s.csv_raw_source.as_ref() else {
             return;
         };
-        let match_mode = csv_match_mode_from_int(mode_int);
-        let table = CsvTable::parse(name, &raw, has_header, match_mode);
+        let table = CsvTable::parse(name.as_str(), raw.as_str(), has_header, match_mode);
         s.csv_table = Some(Arc::new(table));
         s.sync_csv_to_ui(&w);
         s.trigger_preview();
@@ -106,6 +123,9 @@ fn wire_csv_apply_and_export(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             let count = overrides.len();
             for (id, new_name) in overrides {
                 store.manual_overrides.insert(id, new_name);
+            }
+            if count > 0 {
+                store.invalidate_snapshot();
             }
             count
         };

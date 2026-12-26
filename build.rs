@@ -1,5 +1,5 @@
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -61,8 +61,10 @@ fn find_windows_rc_exe() -> Option<PathBuf> {
             }
         }
     }
-    let kits_bin = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
-    let mut versions: Vec<PathBuf> = std::fs::read_dir(kits_bin)
+    let pf_x86 = std::env::var_os("ProgramFiles(x86)")
+        .map_or_else(|| PathBuf::from(r"C:\Program Files (x86)"), PathBuf::from);
+    let kits_bin = pf_x86.join("Windows Kits").join("10").join("bin");
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(&kits_bin)
         .ok()?
         .flatten()
         .map(|e| e.path())

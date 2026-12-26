@@ -1,0 +1,84 @@
+// Single-row manual filename override dialog.
+
+import { BaTokens } from "../tokens.slint";
+import {
+    BaDialogFooter,
+    BaDialogHeader,
+    BaFlatButton,
+    BaInput,
+    BaModalFrame,
+    BaSkewButton,
+} from "../components.slint";
+
+export component ManualRenameDialog inherits BaModalFrame {
+    in property <string> orig-name: "";
+    in-out property <string> draft-name: "";
+    in property <bool> has-override: false;
+
+    callback cancel();
+    callback clear-override();
+    callback confirm(string);
+
+    dialog-width: 480px;
+
+    BaDialogHeader {
+        title: "手動微調此列新檔名";
+        show-close: false;
+        underline-width: 44px;
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+
+        Text {
+            text: "原檔名：" + root.orig-name;
+            font-family: BaTokens.font-mono;
+            font-size: 11.5px;
+            color: BaTokens.muted;
+            overflow: elide;
+        }
+
+        BaInput {
+            text <=> root.draft-name;
+            placeholder: "輸入完整新檔名（含副檔名）…";
+            mono: true;
+        }
+
+        Text {
+            text: "手動微調僅套用於此單一檔案，仍會自動檢查衝突與非法字元。";
+            font-family: BaTokens.font-ui;
+            font-size: 11px;
+            color: BaTokens.muted;
+            wrap: word-wrap;
+        }
+    }
+
+    BaDialogFooter {
+        pad-x: 16px;
+        spacing: 8px;
+
+        if root.has-override : BaFlatButton {
+            text: "恢復規則計算";
+            variant: 0;
+            height: 30px;
+            clicked => { root.clear-override(); }
+        }
+        Rectangle { horizontal-stretch: 1; background: transparent; }
+        BaFlatButton {
+            text: "取消";
+            variant: 0;
+            height: 30px;
+            min-width: 68px;
+            clicked => { root.cancel(); }
+        }
+        BaSkewButton {
+            text: "套用微調";
+            variant: 1;
+            width: 112px;
+            height: 30px;
+            enabled: root.draft-name != "";
+            clicked => { root.confirm(root.draft-name); }
+        }
+    }
+}

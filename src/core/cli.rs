@@ -104,8 +104,15 @@ pub const fn cli_help_text() -> &'static str {
 pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
     let mut out = CliArgs::default();
     let mut i = 0usize;
+    let mut positional_only = false;
     while let Some(arg) = args.get(i) {
+        if positional_only {
+            out.inputs.push(PathBuf::from(arg));
+            i += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => positional_only = true,
             "--cli" => {}
             "-h" | "--help" => out.show_help = true,
             "-r" | "--recursive" => out.recursive = true,
@@ -119,11 +126,12 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliArgs, String> {
             "--preset" | "--mode" | "--target-dir" | "--conflict" | "--ext" | "--csv" => {
                 let val = args
                     .get(i + 1)
+                    .filter(|v| !v.starts_with('-'))
                     .ok_or_else(|| format!("參數 {arg} 缺少對應的值"))?;
                 apply_cli_kv(&mut out, arg, val)?;
                 i += 1;
             }
-            other if other.starts_with("--") => {
+            other if other.starts_with('-') && other.len() > 1 => {
                 return Err(format!("不認識的參數：{other}（請加 --help 查看用法）"));
             }
             path_str => out.inputs.push(PathBuf::from(path_str)),
@@ -175,14 +183,7 @@ fn parse_conflict(val: &str) -> Result<ConflictPolicy, String> {
 /// unresolved conflicts, or CSV read errors.
 pub fn run_headless_cli(args: &CliArgs, storage: &StorageLayout) -> Result<CliSummary, String> {
     if args.show_help {
-        return Ok(CliSummary {
-            scanned: 0,
-            changed: 0,
-            succeeded: 0,
-            failed: 0,
-            dry_run: true,
-            output_lines: vec![cli_help_text().to_string()],
-        });
+        return Ok(help_summary());
     }
     if args.inputs.is_empty() {
         return Err("請至少指定一個輸入檔案或資料夾（使用 --cli --help 查看用法）".to_string());
@@ -191,8 +192,39 @@ pub fn run_headless_cli(args: &CliArgs, storage: &StorageLayout) -> Result<CliSu
     let methods = load_cli_methods(args, storage)?;
     let compiled = CompiledPipeline::compile(&methods).map_err(|e| e.to_string())?;
     let csv_table = load_optional_csv(args)?;
+    let (dirs, entries) = scan_cli_entries(args)?;
 
-    let (dirs, entries) = scan_cli_entries(args);
+    let ops = evaluate_and_collect_cli_ops(args, &compiled, &entries, &dirs, csv_table.as_ref())?;
+    if args.dry_run {
+        return Ok(build_dry_run_summary(entries.len(), &ops));
+    }
+
+    let (report, undo_warning) = execute_cli_ops(args.mode, ops, storage);
+    Ok(build_exec_summary(
+        entries.len(),
+        &report,
+        undo_warning.as_deref(),
+    ))
+}
+
+fn help_summary() -> CliSummary {
+    CliSummary {
+        scanned: 0,
+        changed: 0,
+        succeeded: 0,
+        failed: 0,
+        dry_run: true,
+        output_lines: vec![cli_help_text().to_string()],
+    }
+}
+
+fn evaluate_and_collect_cli_ops(
+    args: &CliArgs,
+    compiled: &CompiledPipeline,
+    entries: &[crate::core::model::FileEntry],
+    dirs: &DirPool,
+    csv_table: Option<&CsvTable>,
+) -> Result<Vec<crate::core::executor::BatchOperation>, String> {
     let mut meta_cache = MetadataCache::new();
     let dynamic_target_dir = (args.mode != BatchMode::Rename)
         .then(|| args.target_dir.as_deref().and_then(Path::to_str))
@@ -202,15 +234,15 @@ pub fn run_headless_cli(args: &CliArgs, storage: &StorageLayout) -> Result<CliSu
         pair_renaming: args.pair_renaming,
         manual_overrides: None,
         dynamic_target_dir,
-        csv_table: csv_table.as_ref(),
+        csv_table,
     };
     let mut previews = compiled
-        .evaluate_batch_extended(&entries, &dirs, &mut meta_cache, &eval_opts)
+        .evaluate_batch_extended(entries, dirs, &mut meta_cache, &eval_opts)
         .ok_or_else(|| "預覽計算被中斷".to_string())?;
 
     let stats = resolve_collisions_with_options(
-        &entries,
-        &dirs,
+        entries,
+        dirs,
         &mut previews,
         args.mode,
         args.target_dir.as_deref(),
@@ -218,7 +250,6 @@ pub fn run_headless_cli(args: &CliArgs, storage: &StorageLayout) -> Result<CliSu
         true,
         &CollisionOptions::default(),
     );
-
     if stats.conflicts > 0 || stats.errors > 0 {
         return Err(format!(
             "偵測到 {} 個衝突與 {} 個非法檔名，已中止批處理（可改用 --conflict number 或 ignore）",
@@ -226,21 +257,14 @@ pub fn run_headless_cli(args: &CliArgs, storage: &StorageLayout) -> Result<CliSu
         ));
     }
 
-    let ops = collect_operations(
-        &entries,
-        &dirs,
+    collect_operations(
+        entries,
+        dirs,
         &previews,
         args.mode,
         args.target_dir.as_deref(),
     )
-    .map_err(|e| e.to_string())?;
-
-    if args.dry_run {
-        return Ok(build_dry_run_summary(entries.len(), &ops));
-    }
-
-    let report = execute_cli_ops(args.mode, ops, storage);
-    Ok(build_exec_summary(entries.len(), &report))
+    .map_err(|e| e.to_string())
 }
 
 fn load_cli_methods(
@@ -283,7 +307,12 @@ fn load_optional_csv(args: &CliArgs) -> Result<Option<CsvTable>, String> {
         .map_err(|e| format!("讀取 CSV 檔案 {} 失敗：{e}", path.display()))
 }
 
-fn scan_cli_entries(args: &CliArgs) -> (DirPool, Vec<FileEntry>) {
+fn scan_cli_entries(args: &CliArgs) -> Result<(DirPool, Vec<FileEntry>), String> {
+    for input in &args.inputs {
+        if !input.exists() {
+            return Err(format!("找不到輸入路徑：{}", input.display()));
+        }
+    }
     let mut dirs = DirPool::new();
     let mut entries = Vec::new();
     let mut next_id = 1u32;
@@ -301,7 +330,7 @@ fn scan_cli_entries(args: &CliArgs) -> (DirPool, Vec<FileEntry>) {
         &mut entries,
         &mut next_id,
     );
-    (dirs, entries)
+    Ok((dirs, entries))
 }
 
 fn build_dry_run_summary(
@@ -334,20 +363,32 @@ fn execute_cli_ops(
     mode: BatchMode,
     ops: Vec<crate::core::executor::BatchOperation>,
     storage: &StorageLayout,
-) -> ExecutionReport {
+) -> (ExecutionReport, Option<String>) {
     let plan = plan_execution(mode, ops);
     let report = execute_plan(&plan, |_, _| {});
-    if !report.succeeded.is_empty() {
+    let undo_warning = if report.succeeded.is_empty() {
+        None
+    } else {
         let store = UndoStore::with_dir(storage.undo_dir());
-        drop(store.record_batch(mode, &report.succeeded));
-    }
-    report
+        store
+            .record_batch(mode, &report.succeeded)
+            .err()
+            .map(|e| format!("[WARNING] 無法寫入撤銷日誌：{e}"))
+    };
+    (report, undo_warning)
 }
 
-fn build_exec_summary(scanned: usize, report: &ExecutionReport) -> CliSummary {
-    let mut lines = Vec::with_capacity(report.failed.len() + 1);
+fn build_exec_summary(
+    scanned: usize,
+    report: &ExecutionReport,
+    undo_warning: Option<&str>,
+) -> CliSummary {
+    let mut lines = Vec::with_capacity(report.failed.len() + 2);
     for (op, reason) in &report.failed {
         lines.push(format!("[FAILED] {} ({reason})", op.src.display()));
+    }
+    if let Some(warn) = undo_warning {
+        lines.push(warn.to_string());
     }
     lines.push(format!(
         "[完成] 掃描 {scanned} 項，成功 {} 項，失敗 {} 項",

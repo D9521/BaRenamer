@@ -80,6 +80,19 @@ impl PipelineHistory {
         Some(previous)
     }
 
+    /// Non-destructive in-place undo: swaps `current` with the top undo snapshot only when non-empty.
+    pub fn undo_in_place(&mut self, current: &mut Vec<MethodNode>) -> bool {
+        let Some(previous) = self.undo_stack.pop() else {
+            return false;
+        };
+        let prev_current = std::mem::replace(current, previous);
+        if self.redo_stack.len() >= self.max_depth {
+            self.redo_stack.remove(0);
+        }
+        self.redo_stack.push(prev_current);
+        true
+    }
+
     /// Pops the most recent redo snapshot and pushes `current` back onto the undo stack.
     pub fn redo(&mut self, current: Vec<MethodNode>) -> Option<Vec<MethodNode>> {
         let next = self.redo_stack.pop()?;
@@ -88,6 +101,19 @@ impl PipelineHistory {
         }
         self.undo_stack.push(current);
         Some(next)
+    }
+
+    /// Non-destructive in-place redo: swaps `current` with the top redo snapshot only when non-empty.
+    pub fn redo_in_place(&mut self, current: &mut Vec<MethodNode>) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let prev_current = std::mem::replace(current, next);
+        if self.undo_stack.len() >= self.max_depth {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(prev_current);
+        true
     }
 
     /// Clears both stacks.

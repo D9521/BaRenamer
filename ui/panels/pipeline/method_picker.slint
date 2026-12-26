@@ -1,0 +1,107 @@
+// Expandable 13-method picker grid and empty-state 1-click quick starters.
+
+import { BaTokens } from "../../tokens.slint";
+import { BaFlatButton } from "../../components.slint";
+
+export component MethodPickerGrid inherits Rectangle {
+    callback select-method(int);
+
+    border-radius: BaTokens.radius-md;
+    border-width: 1px;
+    border-color: BaTokens.navy;
+    background: BaTokens.paper-bg;
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 5px;
+        Text {
+            text: "選擇要串聯的重命名方法（由上而下依序執行）：";
+            font-family: BaTokens.font-ui;
+            font-size: 11px;
+            font-weight: 700;
+            color: BaTokens.muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "1. 新建名稱"; clicked => { root.select-method(0); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "2. 替換"; clicked => { root.select-method(1); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "3. 移除"; clicked => { root.select-method(2); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "4. 移除模式"; clicked => { root.select-method(3); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "5. 新增"; clicked => { root.select-method(4); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "6. 大小寫"; clicked => { root.select-method(5); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "7. 修剪"; clicked => { root.select-method(6); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "8. 重新編號"; clicked => { root.select-method(7); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "9. 移動片段"; clicked => { root.select-method(8); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "10. 批量對照"; clicked => { root.select-method(9); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "11. 自訂清單"; clicked => { root.select-method(10); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "12. 字元清理"; clicked => { root.select-method(11); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11.5px; variant: 1; text: "13. 修改時間戳（EXIF／偏移）"; clicked => { root.select-method(12); } }
+        }
+    }
+}
+
+export component QuickStarterPanel inherits Rectangle {
+    callback apply-quick-starter(int);
+
+    vertical-stretch: 1;
+    border-radius: BaTokens.radius-md;
+    border-width: 1px;
+    border-color: BaTokens.panel-border;
+    background: BaTokens.paper-bg;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding: 14px;
+        Text {
+            text: "常用快速範本（點一下套用）";
+            font-family: BaTokens.font-ui;
+            font-size: 12.5px;
+            font-weight: 700;
+            color: BaTokens.navy;
+            horizontal-alignment: center;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            BaFlatButton { horizontal-stretch: 1; height: 30px; font-size: 11.5px; variant: 1; text: "加前綴 / 後綴"; clicked => { root.apply-quick-starter(0); } }
+            BaFlatButton { horizontal-stretch: 1; height: 30px; font-size: 11.5px; variant: 1; text: "批次替換文字"; clicked => { root.apply-quick-starter(1); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            BaFlatButton { horizontal-stretch: 1; height: 30px; font-size: 11.5px; variant: 1; text: "流水號重命名"; clicked => { root.apply-quick-starter(2); } }
+            BaFlatButton { horizontal-stretch: 1; height: 30px; font-size: 11.5px; variant: 1; text: "照片按拍攝日期"; clicked => { root.apply-quick-starter(3); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            BaFlatButton { horizontal-stretch: 1; height: 30px; font-size: 11.5px; variant: 1; text: "移除括號 (正則)"; clicked => { root.apply-quick-starter(4); } }
+            BaFlatButton { horizontal-stretch: 1; height: 30px; font-size: 11.5px; variant: 1; text: "副檔名轉小寫"; clicked => { root.apply-quick-starter(5); } }
+        }
+        Text {
+            text: "或點右上角「+ 新增規則」自由組合 13 種規則";
+            font-family: BaTokens.font-ui;
+            font-size: 11px;
+            color: BaTokens.muted;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}

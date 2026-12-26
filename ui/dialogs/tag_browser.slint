@@ -1,0 +1,146 @@
+// Categorized Tag Browser dialog (click any row to copy tag syntax).
+
+import { ScrollView } from "std-widgets.slint";
+import { BaTokens } from "../tokens.slint";
+import { TagCatalogItem } from "../types.slint";
+import { BaDialogHeader, BaModalFrame, BaSegmentBar } from "../components.slint";
+
+export component TagBrowserDialog inherits BaModalFrame {
+    in property <[TagCatalogItem]> tags;
+    in-out property <int> active-cat: 0;
+
+    callback close();
+    callback category-changed(int);
+    callback copy-tag(string);
+
+    dialog-width: 690px;
+    dialog-height: 510px;
+
+    BaDialogHeader {
+        title: "標籤瀏覽器 (Tag Browser)";
+        underline-width: 44px;
+        close => { root.close(); }
+    }
+
+    VerticalLayout {
+        vertical-stretch: 1;
+        padding: 16px;
+        spacing: 10px;
+
+        BaSegmentBar {
+            options: ["檔名與序號", "日期與時間", "圖片 EXIF", "音訊標籤", "雜湊／CSV"];
+            font-size: 11px;
+            selected: root.active-cat;
+            changed(v) => {
+                root.active-cat = v;
+                tag-scroll.content-y = 0px;
+                root.category-changed(v);
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: BaTokens.radius-md;
+            border-width: 1px;
+            border-color: BaTokens.line;
+            background: BaTokens.paper-bg;
+            clip: true;
+
+            tag-scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    width: tag-scroll.visible-width;
+                    alignment: start;
+
+                    for item[idx] in root.tags : Rectangle {
+                        width: 100%;
+                        height: 50px;
+                        background: row-ta.has-hover
+                            ? BaTokens.btn-pale
+                            : (mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg);
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: 100%;
+                            height: 1px;
+                            background: #EAF0F4;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 12px;
+
+                            Text {
+                                width: 190px;
+                                text: item.syntax;
+                                font-family: BaTokens.font-mono;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: BaTokens.status-ready-fg;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: item.title;
+                                    font-family: BaTokens.font-ui;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: BaTokens.ink;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: "範例：" + item.example;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: 10.5px;
+                                    color: BaTokens.muted;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 52px;
+                                    height: 24px;
+                                    border-radius: BaTokens.radius-sm;
+                                    border-width: 1px;
+                                    border-color: BaTokens.input-border;
+                                    background: row-ta.has-hover ? BaTokens.cyan : BaTokens.paper-bg;
+                                    Text {
+                                        text: "複製";
+                                        font-family: BaTokens.font-ui;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        color: BaTokens.navy;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        row-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.copy-tag(item.syntax); }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: "提示：點選任一列即可複製標籤語法，再用 Ctrl+V 貼入任意輸入框或目標資料夾；EXIF／音訊／SHA-256 均採惰性計算。";
+            font-family: BaTokens.font-ui;
+            font-size: 11px;
+            color: BaTokens.muted;
+            wrap: word-wrap;
+        }
+    }
+}

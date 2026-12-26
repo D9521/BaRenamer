@@ -4,12 +4,16 @@ use super::pro_transforms::{apply_clean, resolve_timestamp_secs};
 use super::transforms::{
     apply_add, apply_case, apply_move, apply_remove, apply_renumber, apply_replace, apply_trim,
 };
-use super::{CompiledCondition, CompiledMethod, CompiledPair, CompiledReplaceMatcher};
+use super::{
+    CompiledAddSpec, CompiledCondition, CompiledListReplaceSpec, CompiledMethod, CompiledMoveSpec,
+    CompiledRemoveSpec, CompiledRenumberSpec, CompiledReplaceSpec,
+};
 use crate::core::csv_io::CsvTable;
 use crate::core::metadata::{LazyMeta, MetadataCache};
 use crate::core::model::{ApplyTo, DirPool, FileEntry, split_stem_ext};
 use crate::core::pipeline::{RenumberMode, ReplaceOccurrence, TimestampMode, TimestampTarget};
 use crate::core::tags::{TagContext, TagRequirements, TagTemplate, unix_secs_to_local};
+use crate::core::util::to_lowercase_fast;
 use std::collections::HashMap;
 
 pub(super) struct SequenceTracker {
@@ -35,11 +39,7 @@ impl SequenceTracker {
 
     pub(super) fn next_for(&mut self, entry: &FileEntry) -> (usize, usize) {
         if self.pair_renaming && !entry.is_dir() {
-            let stem_key = if entry.stem().is_ascii() {
-                entry.stem().to_ascii_lowercase()
-            } else {
-                entry.stem().to_lowercase()
-            };
+            let stem_key = to_lowercase_fast(entry.stem());
             return *self
                 .pair_seq_map
                 .entry((entry.dir_id, stem_key))
@@ -66,6 +66,8 @@ pub(super) struct EvalBuffers {
     pub(super) ext: String,
     pub(super) full: String,
     pub(super) scratch: String,
+    pub(super) aux: String,
+    pub(super) tag_scratch: String,
     pub(super) new_modified_secs: Option<i64>,
     pub(super) new_created_secs: Option<i64>,
 }
@@ -77,6 +79,8 @@ impl EvalBuffers {
             ext: String::with_capacity(32),
             full: String::with_capacity(160),
             scratch: String::with_capacity(160),
+            aux: String::with_capacity(64),
+            tag_scratch: String::with_capacity(32),
             new_modified_secs: None,
             new_created_secs: None,
         }
@@ -192,7 +196,7 @@ pub(super) fn condition_matches(cond: &CompiledCondition, entry: &FileEntry) -> 
             let matched = if *case_sensitive {
                 entry.name.contains(needle.as_str())
             } else {
-                entry.name.to_lowercase().contains(needle.as_str())
+                to_lowercase_fast(&entry.name).contains(needle.as_str())
             };
             if *negate { !matched } else { matched }
         }
@@ -259,80 +263,21 @@ pub(super) fn apply_compiled_method(
     env: &EvalEnv<'_>,
     bufs: &mut EvalBuffers,
 ) {
+    use CompiledMethod as C;
     let is_dir = env.entry.is_dir();
     match method {
-        CompiledMethod::NewName { template, apply_to } => {
-            apply_new_name(template, *apply_to, is_dir, env, bufs);
+        C::NewName { template, apply_to } => apply_new_name(template, *apply_to, is_dir, env, bufs),
+        C::Replace(spec) => apply_replace_method(spec, is_dir, env, bufs),
+        C::Add(spec) => apply_add_method(spec, is_dir, env, bufs),
+        C::ListReplace(spec) => apply_list_replace(spec, env, bufs),
+        C::Remove(spec) => apply_remove_method(spec, is_dir, bufs),
+        C::RemovePattern { matcher, apply_to } => {
+            apply_remove_pattern_method(matcher.as_ref(), *apply_to, is_dir, bufs);
         }
-        CompiledMethod::Replace {
-            matcher,
-            replace_with,
-            replace_template,
-            is_regex,
-            occurrence,
-            apply_to,
-        } => {
-            apply_replace_method(
-                matcher.as_ref(),
-                replace_with,
-                replace_template.as_ref(),
-                *is_regex,
-                *occurrence,
-                *apply_to,
-                is_dir,
-                env,
-                bufs,
-            );
-        }
-        CompiledMethod::Add {
-            template,
-            position,
-            backwards,
-            apply_to,
-        } => {
-            apply_add_method(
-                template, *position, *backwards, *apply_to, is_dir, env, bufs,
-            );
-        }
-        CompiledMethod::ListReplace {
-            pairs,
-            has_any_tag,
-            is_regex,
-            apply_to,
-        } => apply_list_replace(pairs, *has_any_tag, *is_regex, *apply_to, env, bufs),
-        other => apply_simple_method(other, is_dir, env, bufs),
-    }
-}
-
-fn apply_simple_method(
-    method: &CompiledMethod,
-    is_dir: bool,
-    env: &EvalEnv<'_>,
-    bufs: &mut EvalBuffers,
-) {
-    match method {
-        CompiledMethod::Remove {
-            start,
-            count,
-            backwards,
-            apply_to,
-        } if *count > 0 => {
-            bufs.apply_to_scope(*apply_to, is_dir, |src, out| {
-                apply_remove(src, *start, *count, *backwards, out);
-            });
-        }
-        CompiledMethod::RemovePattern {
-            matcher: Some(matcher),
-            apply_to,
-        } => {
-            bufs.apply_to_scope(*apply_to, is_dir, |src, out| {
-                apply_replace(src, matcher, "", false, ReplaceOccurrence::All, out);
-            });
-        }
-        CompiledMethod::NewCase { mode, apply_to } => {
+        C::NewCase { mode, apply_to } => {
             bufs.apply_to_scope(*apply_to, is_dir, |src, out| apply_case(src, *mode, out));
         }
-        CompiledMethod::Trim {
+        C::Trim {
             mode,
             chars,
             apply_to,
@@ -341,61 +286,75 @@ fn apply_simple_method(
                 apply_trim(src, *mode, chars, out);
             });
         }
-        CompiledMethod::Clean { options, apply_to } => {
+        C::Clean { options, apply_to } => {
             bufs.apply_to_scope(*apply_to, is_dir, |src, out| {
                 apply_clean(src, *options, out);
             });
         }
-        other => apply_structural_method(other, is_dir, env, bufs),
+        C::Renumber(spec) => apply_renumber_method(spec, is_dir, env, bufs),
+        C::Move(spec) => apply_move_method(spec, is_dir, bufs),
+        C::NameList { lines, apply_to } => {
+            apply_name_list(lines, *apply_to, is_dir, env.global_seq_index, bufs);
+        }
+        C::Timestamp { target, mode } => apply_timestamp_method(*target, mode, env, bufs),
     }
 }
 
-fn apply_structural_method(
-    method: &CompiledMethod,
+fn apply_remove_method(spec: &CompiledRemoveSpec, is_dir: bool, bufs: &mut EvalBuffers) {
+    if spec.count == 0 {
+        return;
+    }
+    bufs.apply_to_scope(spec.apply_to, is_dir, |src, out| {
+        apply_remove(src, spec.start, spec.count, spec.backwards, out);
+    });
+}
+
+fn apply_remove_pattern_method(
+    matcher: Option<&super::CompiledReplaceMatcher>,
+    apply_to: ApplyTo,
+    is_dir: bool,
+    bufs: &mut EvalBuffers,
+) {
+    let Some(m) = matcher else { return };
+    bufs.apply_to_scope(apply_to, is_dir, |src, out| {
+        apply_replace(src, m, "", false, ReplaceOccurrence::All, out);
+    });
+}
+
+fn apply_renumber_method(
+    spec: &CompiledRenumberSpec,
     is_dir: bool,
     env: &EvalEnv<'_>,
     bufs: &mut EvalBuffers,
 ) {
-    match method {
-        CompiledMethod::Renumber {
-            number_index,
-            mode,
-            zero_pad,
-            apply_to,
-        } => {
-            let seq_idx = renumber_seq_index(*mode, env);
-            bufs.apply_to_scope(*apply_to, is_dir, |src, out| {
-                apply_renumber(src, *number_index, *mode, *zero_pad, seq_idx, out);
-            });
-        }
-        CompiledMethod::Move {
-            start,
-            count,
-            dest,
-            backwards_src,
-            backwards_dest,
-            apply_to,
-        } if *count > 0 => {
-            bufs.apply_to_scope(*apply_to, is_dir, |src, out| {
-                apply_move(
-                    src,
-                    *start,
-                    *count,
-                    *dest,
-                    *backwards_src,
-                    *backwards_dest,
-                    out,
-                );
-            });
-        }
-        CompiledMethod::NameList { lines, apply_to } => {
-            apply_name_list(lines, *apply_to, is_dir, env.global_seq_index, bufs);
-        }
-        CompiledMethod::Timestamp { target, mode } => {
-            apply_timestamp_method(*target, mode, env, bufs);
-        }
-        _ => {}
+    let seq_idx = renumber_seq_index(spec.mode, env);
+    bufs.apply_to_scope(spec.apply_to, is_dir, |src, out| {
+        apply_renumber(
+            src,
+            spec.number_index,
+            spec.mode,
+            spec.zero_pad,
+            seq_idx,
+            out,
+        );
+    });
+}
+
+fn apply_move_method(spec: &CompiledMoveSpec, is_dir: bool, bufs: &mut EvalBuffers) {
+    if spec.count == 0 {
+        return;
     }
+    bufs.apply_to_scope(spec.apply_to, is_dir, |src, out| {
+        apply_move(
+            src,
+            spec.start,
+            spec.count,
+            spec.dest,
+            spec.backwards_src,
+            spec.backwards_dest,
+            out,
+        );
+    });
 }
 
 fn apply_timestamp_method(
@@ -463,69 +422,64 @@ fn apply_new_name(
     bufs.scratch = rendered;
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "private method helper separating Replace evaluation from dispatch table"
-)]
 fn apply_replace_method(
-    matcher: Option<&CompiledReplaceMatcher>,
-    replace_with: &str,
-    replace_template: Option<&TagTemplate>,
-    is_regex: bool,
-    occurrence: ReplaceOccurrence,
-    apply_to: ApplyTo,
+    spec: &CompiledReplaceSpec,
     is_dir: bool,
     env: &EvalEnv<'_>,
     bufs: &mut EvalBuffers,
 ) {
-    let Some(matcher) = matcher else { return };
-    let mut rendered_repl = String::new();
-    let effective_repl = if let Some(tpl) = replace_template {
-        let ctx = env.tag_ctx(&bufs.stem, &bufs.ext);
-        tpl.render_into(&ctx, &mut rendered_repl);
-        rendered_repl.as_str()
-    } else {
-        replace_with
+    let Some(matcher) = spec.matcher.as_ref() else {
+        return;
     };
-    bufs.apply_to_scope(apply_to, is_dir, |src, out| {
-        apply_replace(src, matcher, effective_repl, is_regex, occurrence, out);
-    });
+    if let Some(tpl) = spec.replace_template.as_ref() {
+        bufs.aux.clear();
+        let ctx = env.tag_ctx(&bufs.stem, &bufs.ext);
+        tpl.render_into(&ctx, &mut bufs.aux);
+        let rendered = std::mem::take(&mut bufs.aux);
+        bufs.apply_to_scope(spec.apply_to, is_dir, |src, out| {
+            apply_replace(src, matcher, &rendered, spec.is_regex, spec.occurrence, out);
+        });
+        bufs.aux = rendered;
+    } else {
+        bufs.apply_to_scope(spec.apply_to, is_dir, |src, out| {
+            apply_replace(
+                src,
+                matcher,
+                &spec.replace_with,
+                spec.is_regex,
+                spec.occurrence,
+                out,
+            );
+        });
+    }
 }
 
 fn apply_add_method(
-    template: &TagTemplate,
-    position: usize,
-    backwards: bool,
-    apply_to: ApplyTo,
+    spec: &CompiledAddSpec,
     is_dir: bool,
     env: &EvalEnv<'_>,
     bufs: &mut EvalBuffers,
 ) {
-    let mut rendered = String::new();
+    bufs.aux.clear();
     let ctx = env.tag_ctx(&bufs.stem, &bufs.ext);
-    template.render_into(&ctx, &mut rendered);
-    if rendered.is_empty() {
+    spec.template.render_into(&ctx, &mut bufs.aux);
+    if bufs.aux.is_empty() {
         return;
     }
-    bufs.apply_to_scope(apply_to, is_dir, |src, out| {
-        apply_add(src, &rendered, position, backwards, out);
+    let rendered = std::mem::take(&mut bufs.aux);
+    bufs.apply_to_scope(spec.apply_to, is_dir, |src, out| {
+        apply_add(src, &rendered, spec.position, spec.backwards, out);
     });
+    bufs.aux = rendered;
 }
 
-fn apply_list_replace(
-    pairs: &[CompiledPair],
-    has_any_tag: bool,
-    is_regex: bool,
-    apply_to: ApplyTo,
-    env: &EvalEnv<'_>,
-    bufs: &mut EvalBuffers,
-) {
-    if pairs.is_empty() {
+fn apply_list_replace(spec: &CompiledListReplaceSpec, env: &EvalEnv<'_>, bufs: &mut EvalBuffers) {
+    if spec.pairs.is_empty() {
         return;
     }
-    let rendered_repls: Vec<Option<String>> = if has_any_tag {
+    let rendered_repls: Vec<Option<String>> = if spec.has_any_tag {
         let ctx = env.tag_ctx(&bufs.stem, &bufs.ext);
-        pairs
+        spec.pairs
             .iter()
             .map(|p| {
                 p.replace_template.as_ref().map(|tpl| {
@@ -539,10 +493,10 @@ fn apply_list_replace(
         Vec::new()
     };
 
-    bufs.apply_to_scope(apply_to, env.entry.is_dir(), |src, out| {
+    bufs.apply_to_scope(spec.apply_to, env.entry.is_dir(), |src, out| {
         let mut cur = String::from(src);
         let mut next = String::with_capacity(src.len());
-        for (idx, pair) in pairs.iter().enumerate() {
+        for (idx, pair) in spec.pairs.iter().enumerate() {
             let eff = rendered_repls
                 .get(idx)
                 .and_then(Option::as_deref)
@@ -552,7 +506,7 @@ fn apply_list_replace(
                 &cur,
                 &pair.matcher,
                 eff,
-                is_regex,
+                spec.is_regex,
                 ReplaceOccurrence::All,
                 &mut next,
             );

@@ -1,0 +1,90 @@
+// Shared layout primitives for the Settings dialog tabs.
+
+import { BaTokens } from "../../tokens.slint";
+import { BaSwitch } from "../../components.slint";
+
+export component SettingGroupTitle inherits HorizontalLayout {
+    in property <string> title;
+    spacing: 8px;
+    padding-bottom: 6px;
+
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 3px;
+            height: 15px;
+            background: BaTokens.cyan;
+        }
+    }
+    Text {
+        text: root.title;
+        font-family: BaTokens.font-ui;
+        font-size: 13.5px;
+        font-weight: 700;
+        color: BaTokens.navy;
+        vertical-alignment: center;
+    }
+}
+
+export component SettingCard inherits Rectangle {
+    in property <length> content-spacing: 4px;
+
+    width: 100%;
+    border-radius: BaTokens.radius-md;
+    border-width: 1px;
+    border-color: BaTokens.panel-border;
+    background: BaTokens.paper-bg;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: root.content-spacing;
+        @children
+    }
+}
+
+export component SettingSwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> help;
+    in property <bool> checked;
+    callback toggled(bool);
+
+    VerticalLayout {
+        padding-top: 9px;
+        padding-bottom: 9px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 14px;
+            alignment: space-between;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: root.title;
+                    font-family: BaTokens.font-ui;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    color: BaTokens.ink;
+                }
+                Text {
+                    text: root.help;
+                    font-family: BaTokens.font-ui;
+                    font-size: 11px;
+                    color: BaTokens.muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                BaSwitch {
+                    checked: root.checked;
+                    toggled(v) => { root.toggled(v); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: #E5EDF2; }
+    }
+}

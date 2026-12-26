@@ -1,0 +1,105 @@
+// Settings Tab 1: Natural sort, pair renaming, conflict numbering, and illegal character handling.
+
+import { BaTokens } from "../../tokens.slint";
+import { SettingsData } from "../../types.slint";
+import { BaFlatButton, BaInput, BaSegmentBar } from "../../components.slint";
+import { SettingCard, SettingGroupTitle, SettingSwitchRow } from "primitives.slint";
+
+export component SettingsTabRenaming inherits VerticalLayout {
+    in-out property <SettingsData> draft;
+
+    width: 100%;
+    spacing: 12px;
+
+    SettingCard {
+        SettingGroupTitle { title: "排序與成對檔案連動"; }
+
+        SettingSwitchRow {
+            title: "啟用自然數字排序 (Natural Sort)";
+            help: "讓 IMG_2.jpg 排在 IMG_10.jpg 之前，避免純字典序導致 <Inc Nr> 編號錯亂。";
+            checked: root.draft.natural-sort;
+            toggled(v) => { root.draft.natural-sort = v; }
+        }
+
+        SettingSwitchRow {
+            title: "成對檔案連動重命名 (Pair Renaming)";
+            help: "同目錄下主檔名相同但副檔名不同的檔案（如 .JPG + .RAW/.XMP 或 .mp4 + .srt）共用相同序號。";
+            checked: root.draft.pair-renaming;
+            toggled(v) => { root.draft.pair-renaming = v; }
+        }
+    }
+
+    SettingCard {
+        content-spacing: 10px;
+
+        SettingGroupTitle { title: "自動補編號格式與非法字元處理"; }
+
+        Text {
+            text: "衝突自動補編號分隔樣式（例如 file_1、file-1、file 1、file (1)）：";
+            font-family: BaTokens.font-ui;
+            font-size: 11.5px;
+            color: BaTokens.ink;
+        }
+        BaSegmentBar {
+            options: ["底線 _1", "連字 -1", "空白 1", "括號 (1)"];
+            selected: root.draft.conflict-sep-idx;
+            changed(v) => { root.draft.conflict-sep-idx = v; }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 5px;
+                Text { text: "起始編號"; font-size: 11.5px; color: BaTokens.ink; font-family: BaTokens.font-ui; }
+                HorizontalLayout {
+                    spacing: 5px;
+                    BaFlatButton { horizontal-stretch: 1; height: 28px; font-size: 11px; text: "從 1 開始"; active: root.draft.conflict-start == 1; clicked => { root.draft.conflict-start = 1; } }
+                    BaFlatButton { horizontal-stretch: 1; height: 28px; font-size: 11px; text: "從 2 開始"; active: root.draft.conflict-start == 2; clicked => { root.draft.conflict-start = 2; } }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 5px;
+                Text { text: "補零位數"; font-size: 11.5px; color: BaTokens.ink; font-family: BaTokens.font-ui; }
+                BaSegmentBar {
+                    height: 28px;
+                    options: ["1位", "2位", "3位", "4位"];
+                    selected: max(0, min(3, root.draft.conflict-pad - 1));
+                    changed(v) => { root.draft.conflict-pad = v + 1; }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: #E5EDF2; }
+
+        Text {
+            text: "遇到 Windows 非法字元 (<>:\"/\\|?*) 時的處理方式：";
+            font-family: BaTokens.font-ui;
+            font-size: 11.5px;
+            color: BaTokens.ink;
+        }
+        BaSegmentBar {
+            options: ["阻止並報錯", "自動移除", "替換為字元"];
+            selected: root.draft.illegal-char-policy;
+            changed(v) => { root.draft.illegal-char-policy = v; }
+        }
+        if root.draft.illegal-char-policy == 2 : HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Text {
+                text: "替代字元：";
+                font-family: BaTokens.font-ui;
+                font-size: 11.5px;
+                color: BaTokens.muted;
+                vertical-alignment: center;
+            }
+            BaInput {
+                width: 80px;
+                text: root.draft.illegal-char-repl;
+                mono: true;
+                edited(t) => { root.draft.illegal-char-repl = t; }
+            }
+        }
+    }
+}

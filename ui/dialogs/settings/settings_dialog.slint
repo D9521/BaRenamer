@@ -1,0 +1,164 @@
+// Dedicated Settings dialog styled after ba-frontend-style v3.3 `.ba-options`.
+
+import { ScrollView } from "std-widgets.slint";
+import { BaTokens } from "../../tokens.slint";
+import { SettingsData } from "../../types.slint";
+import {
+    BaDialogFooter,
+    BaDialogHeader,
+    BaFlatButton,
+    BaModalFrame,
+    BaSkewButton,
+} from "../../components.slint";
+import { SettingsTabGeneral } from "tab_general.slint";
+import { SettingsTabRenaming } from "tab_renaming.slint";
+import { SettingsTabImport, SettingsTabUndoPerf } from "tab_import_perf.slint";
+
+export component SettingsDialog inherits BaModalFrame {
+    in-out property <SettingsData> draft;
+    in-out property <int> active-tab: 0; // 0=General, 1=Renaming, 2=Import, 3=Undo&Perf
+
+    callback close();
+    callback save-settings(SettingsData);
+    callback toggle-context-menu();
+    callback toggle-portable-mode();
+    callback open-config-folder();
+    callback check-for-updates();
+    callback open-undo-folder();
+    callback clear-undo-history();
+
+    dialog-width: 760px;
+    dialog-height: 560px;
+
+    BaDialogHeader {
+        title: "系統設定 (Settings)";
+        close => { root.close(); }
+    }
+
+    // Body: BA pale cyan category rail + full-width inset settings pane
+    HorizontalLayout {
+        vertical-stretch: 1;
+
+        // Left Category Rail
+        Rectangle {
+            width: 162px;
+            background: #C5EAFB;
+
+            VerticalLayout {
+                alignment: start;
+
+                for tab[idx] in ["常規與介面", "重命名與衝突", "匯入與掃描", "撤銷與效能"] : Rectangle {
+                    height: 52px;
+                    background: root.active-tab == idx
+                        ? BaTokens.paper-bg
+                        : (tab-ta.has-hover ? #D8F1FD : transparent);
+
+                    if root.active-tab == idx : Rectangle {
+                        x: 0;
+                        width: 4px;
+                        height: 100%;
+                        background: BaTokens.navy;
+                    }
+
+                    Text {
+                        x: 16px;
+                        width: parent.width - 22px;
+                        height: 100%;
+                        text: tab;
+                        font-family: BaTokens.font-ui;
+                        font-size: 13px;
+                        font-weight: root.active-tab == idx ? 800 : 600;
+                        color: root.active-tab == idx ? BaTokens.ink : #24576D;
+                        vertical-alignment: center;
+                    }
+
+                    if root.active-tab != idx : Rectangle {
+                        y: parent.height - 1px;
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: 1px;
+                        background: #8CBDCD66;
+                    }
+
+                    tab-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.active-tab = idx; }
+                    }
+                }
+            }
+        }
+
+        Rectangle { width: 1px; background: BaTokens.line; }
+
+        // Right Content Pane (explicitly stretches cards to visible-width with balanced margins)
+        Rectangle {
+            horizontal-stretch: 1;
+            background: #EAEFF2;
+
+            settings-scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    width: settings-scroll.visible-width;
+                    padding: 16px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    if root.active-tab == 0 : SettingsTabGeneral {
+                        draft <=> root.draft;
+                        toggle-context-menu => { root.toggle-context-menu(); }
+                        toggle-portable-mode => { root.toggle-portable-mode(); }
+                        open-config-folder => { root.open-config-folder(); }
+                        check-for-updates => { root.check-for-updates(); }
+                    }
+
+                    if root.active-tab == 1 : SettingsTabRenaming {
+                        draft <=> root.draft;
+                    }
+
+                    if root.active-tab == 2 : SettingsTabImport {
+                        draft <=> root.draft;
+                    }
+
+                    if root.active-tab == 3 : SettingsTabUndoPerf {
+                        draft <=> root.draft;
+                        open-undo-folder => { root.open-undo-folder(); }
+                        clear-undo-history => { root.clear-undo-history(); }
+                    }
+                }
+            }
+        }
+    }
+
+    BaDialogFooter {
+        pad-x: 20px;
+        spacing: 12px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.draft.config-path-display;
+            font-family: BaTokens.font-mono;
+            font-size: 11px;
+            color: BaTokens.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        BaFlatButton {
+            text: "取消";
+            variant: 0;
+            height: 32px;
+            min-width: 72px;
+            clicked => { root.close(); }
+        }
+        BaSkewButton {
+            text: "套用並儲存";
+            variant: 1;
+            width: 124px;
+            height: 32px;
+            clicked => { root.save-settings(root.draft); }
+        }
+    }
+}

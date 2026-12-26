@@ -112,13 +112,18 @@ fn diff_middle_lcs(
     orig_spans: &mut Vec<DiffSpan>,
     new_spans: &mut Vec<DiffSpan>,
 ) {
+    let stride = right.len() + 1;
+    let dp = build_lcs_table(left, right, stride);
+    emit_lcs_spans(left, right, &dp, stride, orig_spans, new_spans);
+}
+
+fn build_lcs_table(left: &[char], right: &[char], stride: usize) -> Vec<u16> {
     let rows = left.len();
-    let cols_len = right.len();
-    let stride = cols_len + 1;
+    let cols = right.len();
     let mut dp = vec![0u16; (rows + 1) * stride];
 
     for r in (0..rows).rev() {
-        for c in (0..cols_len).rev() {
+        for c in (0..cols).rev() {
             let val = if left.get(r) == right.get(c) {
                 dp.get((r + 1) * stride + (c + 1))
                     .copied()
@@ -134,42 +139,40 @@ fn diff_middle_lcs(
             }
         }
     }
+    dp
+}
 
-    let (mut row_idx, mut col_idx) = (0usize, 0usize);
-    while row_idx < rows && col_idx < cols_len {
-        if left.get(row_idx) == right.get(col_idx) {
-            if let Some(&ch) = left.get(row_idx) {
-                push_char(orig_spans, DiffKind::Equal, ch);
-                push_char(new_spans, DiffKind::Equal, ch);
-            }
-            row_idx += 1;
-            col_idx += 1;
+fn emit_lcs_spans(
+    left: &[char],
+    right: &[char],
+    dp: &[u16],
+    stride: usize,
+    orig_spans: &mut Vec<DiffSpan>,
+    new_spans: &mut Vec<DiffSpan>,
+) {
+    let (mut r, mut c) = (0usize, 0usize);
+    while let (Some(&lc), Some(&rc)) = (left.get(r), right.get(c)) {
+        if lc == rc {
+            push_char(orig_spans, DiffKind::Equal, lc);
+            push_char(new_spans, DiffKind::Equal, rc);
+            r += 1;
+            c += 1;
+            continue;
+        }
+        let down = dp.get((r + 1) * stride + c).copied().unwrap_or(0);
+        let across = dp.get(r * stride + (c + 1)).copied().unwrap_or(0);
+        if down >= across {
+            push_char(orig_spans, DiffKind::Removed, lc);
+            r += 1;
         } else {
-            let down = dp
-                .get((row_idx + 1) * stride + col_idx)
-                .copied()
-                .unwrap_or(0);
-            let across = dp
-                .get(row_idx * stride + (col_idx + 1))
-                .copied()
-                .unwrap_or(0);
-            if down >= across {
-                if let Some(&ch) = left.get(row_idx) {
-                    push_char(orig_spans, DiffKind::Removed, ch);
-                }
-                row_idx += 1;
-            } else {
-                if let Some(&ch) = right.get(col_idx) {
-                    push_char(new_spans, DiffKind::Added, ch);
-                }
-                col_idx += 1;
-            }
+            push_char(new_spans, DiffKind::Added, rc);
+            c += 1;
         }
     }
-    for &ch in left.get(row_idx..).unwrap_or(&[]) {
+    for &ch in left.get(r..).unwrap_or(&[]) {
         push_char(orig_spans, DiffKind::Removed, ch);
     }
-    for &ch in right.get(col_idx..).unwrap_or(&[]) {
+    for &ch in right.get(c..).unwrap_or(&[]) {
         push_char(new_spans, DiffKind::Added, ch);
     }
 }

@@ -1,0 +1,442 @@
+// Right main panel: virtualized ListView preview table engineered to fit cleanly >= 960px
+// with zero right-edge overflow, quick status filter, clear-filter button, and bottom inspector.
+
+import { ListView } from "std-widgets.slint";
+import { BaTokens } from "../../tokens.slint";
+import { DiffSpanItem, ExtChipItem, PreviewRowData } from "../../types.slint";
+import {
+    BaChevronIcon,
+    BaFlatButton,
+    BaInput,
+    BaSectionBadge,
+    BaSegmentBar,
+    BaTagChip,
+} from "../../components.slint";
+import { PreviewTableRow } from "preview_row.slint";
+import { RowInspectorBar } from "row_inspector.slint";
+import { RowContextMenu } from "row_context_menu.slint";
+
+component SortHeaderCell inherits Rectangle {
+    in property <string> label;
+    in property <int> col-id;
+    in property <int> active-col;
+    in property <bool> asc;
+    callback sort-clicked(int);
+
+    height: 30px;
+    background: ta.has-hover ? BaTokens.btn-pale : transparent;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 4px;
+        spacing: 3px;
+        alignment: start;
+
+        Text {
+            text: root.label;
+            font-family: BaTokens.font-ui;
+            font-size: BaTokens.font-small;
+            font-weight: 700;
+            color: root.active-col == root.col-id ? BaTokens.navy : BaTokens.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.active-col == root.col-id : Rectangle {
+            width: 10px;
+            BaChevronIcon {
+                y: (parent.height - self.height) / 2;
+                dir: root.asc ? 2 : 0;
+                icon-color: BaTokens.navy;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.sort-clicked(root.col-id); }
+    }
+}
+
+export component PreviewTablePanel inherits Rectangle {
+    in property <[PreviewRowData]> rows;
+    in property <[ExtChipItem]> ext-chips;
+    in property <int> total-files: 0;
+    in property <int> visible-files: 0;
+    in-out property <string> filter-text: "";
+    in property <int> status-filter: 0; // 0=All, 1=ChangedOnly, 2=IssuesOnly
+    in property <int> sort-col: 0;
+    in property <bool> sort-asc: true;
+    in property <int> selected-row: -1;
+
+    // Full untruncated detail + character-level diff spans for the selected row
+    in property <string> inspector-orig: "";
+    in property <string> inspector-new: "";
+    in property <string> inspector-dir: "";
+    in property <string> inspector-meta: "";
+    in property <bool> inspector-manual: false;
+    in property <[DiffSpanItem]> inspector-diff-orig;
+    in property <[DiffSpanItem]> inspector-diff-new;
+
+    // Context menu popup state
+    in-out property <bool> ctx-menu-open: false;
+
+    callback filter-changed(string);
+    callback status-filter-changed(int);
+    callback sort-clicked(int);
+    callback toggle-row-enabled(int);
+    callback select-row(int);
+    callback select-all();
+    callback deselect-all();
+    callback invert-selection();
+    callback open-batch-select();
+    callback reverse-list-order();
+    callback shuffle-list-order();
+    callback remove-selected-row();
+    callback remove-unchanged-rows();
+    callback move-selected-up();
+    callback move-selected-down();
+    callback reveal-selected-in-explorer();
+    callback refresh-disk();
+    callback open-manual-rename();
+    callback clear-manual-override();
+    callback copy-selected-orig();
+    callback copy-selected-new();
+    callback keep-only-selected-ext();
+    callback exclude-selected-ext();
+
+    public function focus-filter() {
+        filter-input.focus-input();
+    }
+
+    background: BaTokens.canvas-bg;
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 4px;
+        padding-right: 10px;
+        spacing: 7px;
+
+        // Top Filter + Quick Status Filter Bar (compact min-width so never overflows!)
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: stretch;
+
+            VerticalLayout {
+                alignment: center;
+                BaSectionBadge {
+                    text: "即時預覽";
+                    width: 86px;
+                }
+            }
+
+            filter-input := BaInput {
+                horizontal-stretch: 1;
+                min-width: 110px;
+                text <=> root.filter-text;
+                placeholder: "篩選檔名、目錄，或 .jpg 篩副檔名… (Ctrl+F)";
+                clearable: true;
+                edited(t) => { root.filter-changed(t); }
+            }
+
+            BaSegmentBar {
+                width: 168px;
+                options: ["全部", "有變更", "衝突"];
+                selected: root.status-filter;
+                changed(v) => { root.status-filter-changed(v); }
+            }
+
+            if root.total-files > 0 : Text {
+                text: root.visible-files + "/" + root.total-files;
+                font-family: BaTokens.font-mono;
+                font-size: 11px;
+                font-weight: 700;
+                color: BaTokens.muted;
+                vertical-alignment: center;
+            }
+        }
+
+        // Compact Row Operations Toolbar (fits cleanly >= 960px with zero overflow)
+        HorizontalLayout {
+            spacing: 3px;
+
+            BaFlatButton { text: "全選"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.visible-files > 0; clicked => { root.select-all(); } }
+            BaFlatButton { text: "全消"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.visible-files > 0; clicked => { root.deselect-all(); } }
+            BaFlatButton { text: "反選"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.visible-files > 0; clicked => { root.invert-selection(); } }
+            BaFlatButton { text: "條件勾選"; height: 24px; font-size: 11px; pad-x: 6px; variant: 1; enabled: root.total-files > 0; clicked => { root.open-batch-select(); } }
+
+            Rectangle { width: 1px; background: BaTokens.line; }
+
+            BaFlatButton { text: "上移"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.selected-row > 0; clicked => { root.move-selected-up(); } }
+            BaFlatButton { text: "下移"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.selected-row >= 0 && root.selected-row + 1 < root.visible-files; clicked => { root.move-selected-down(); } }
+            BaFlatButton { text: "反轉"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.total-files >= 2; clicked => { root.reverse-list-order(); } }
+            BaFlatButton { text: "打亂"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.total-files >= 2; clicked => { root.shuffle-list-order(); } }
+
+            Rectangle { width: 1px; background: BaTokens.line; }
+
+            BaFlatButton { text: "移除"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.selected-row >= 0; clicked => { root.remove-selected-row(); } }
+            BaFlatButton { text: "清無變更"; height: 24px; font-size: 11px; pad-x: 6px; enabled: root.total-files > 0; clicked => { root.remove-unchanged-rows(); } }
+
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+
+            BaFlatButton {
+                text: "刷新";
+                height: 24px;
+                font-size: 11px;
+                pad-x: 6px;
+                variant: 0;
+                enabled: root.total-files > 0;
+                clicked => { root.refresh-disk(); }
+            }
+            BaFlatButton {
+                text: "位置";
+                height: 24px;
+                font-size: 11px;
+                pad-x: 6px;
+                variant: 1;
+                enabled: root.selected-row >= 0;
+                clicked => { root.reveal-selected-in-explorer(); }
+            }
+        }
+
+        // Quick Extension Filter Bar (auto-appears when 2+ distinct extensions are loaded; clipped without squishing chips)
+        if root.ext-chips.length >= 2 : Rectangle {
+            height: 24px;
+            clip: true;
+
+            HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: self.preferred-width;
+                height: 100%;
+                spacing: 4px;
+                alignment: start;
+
+                Text {
+                    text: "副檔名：";
+                    font-family: BaTokens.font-ui;
+                    font-size: 11px;
+                    color: BaTokens.muted;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    BaTagChip {
+                        text: "全部";
+                        clicked => {
+                            root.filter-text = "";
+                            root.filter-changed("");
+                        }
+                    }
+                }
+                for chip in root.ext-chips : VerticalLayout {
+                    alignment: center;
+                    BaTagChip {
+                        text: chip.ext + " (" + chip.count + ")";
+                        clicked => {
+                            root.filter-text = chip.ext;
+                            root.filter-changed(chip.ext);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Table Container
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: BaTokens.radius-md;
+            border-width: 1px;
+            border-color: BaTokens.panel-border;
+            background: BaTokens.paper-bg;
+            clip: true;
+
+            VerticalLayout {
+                // Table Header Row
+                Rectangle {
+                    height: 30px;
+                    background: BaTokens.dialog-header-bg;
+
+                    HorizontalLayout {
+                        padding-left: 3px;
+                        padding-right: 14px;
+
+                        Rectangle {
+                            width: 32px;
+                            Text {
+                                text: "啟用";
+                                font-family: BaTokens.font-ui;
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: BaTokens.muted;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        SortHeaderCell {
+                            horizontal-stretch: 3;
+                            min-width: 90px;
+                            label: "原檔名";
+                            col-id: 1;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            horizontal-stretch: 3;
+                            min-width: 90px;
+                            label: "新檔名（預覽）";
+                            col-id: 2;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            width: 78px;
+                            label: "狀態";
+                            col-id: 6;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            width: 106px;
+                            label: "修改時間";
+                            col-id: 3;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            width: 68px;
+                            label: "大小";
+                            col-id: 4;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+
+                        SortHeaderCell {
+                            horizontal-stretch: 2;
+                            min-width: 64px;
+                            label: "所在目錄";
+                            col-id: 5;
+                            active-col: root.sort-col;
+                            asc: root.sort-asc;
+                            sort-clicked(c) => { root.sort-clicked(c); }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: BaTokens.line; }
+
+                // Empty State
+                if root.total-files == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    background: BaTokens.paper-bg;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        padding: 16px;
+                        Text {
+                            text: "將檔案或資料夾直接拖放至此處";
+                            font-family: BaTokens.font-ui;
+                            font-size: 16px;
+                            font-weight: 700;
+                            color: BaTokens.navy;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "支援 Ctrl+O 加入檔案、Ctrl+Shift+O 加入資料夾、Ctrl+V 貼上檔案，或於「設定」註冊右鍵選單";
+                            font-family: BaTokens.font-ui;
+                            font-size: 12px;
+                            color: BaTokens.muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Empty Filter Match State
+                if root.total-files > 0 && root.visible-files == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    background: BaTokens.paper-bg;
+                    VerticalLayout {
+                        alignment: center;
+                        padding: 16px;
+                        Text {
+                            text: "目前篩選條件下沒有符合的項目（原有項目與勾選狀態均已保留）";
+                            font-family: BaTokens.font-ui;
+                            font-size: 12.5px;
+                            color: BaTokens.muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Virtualized ListView
+                if root.visible-files > 0 : ListView {
+                    vertical-stretch: 1;
+
+                    for row[idx] in root.rows : PreviewTableRow {
+                        data: row;
+                        idx: idx;
+                        row-clicked => {
+                            root.ctx-menu-open = false;
+                            root.select-row(idx);
+                        }
+                        row-double-clicked => {
+                            root.select-row(idx);
+                            root.open-manual-rename();
+                        }
+                        row-right-clicked => {
+                            root.select-row(idx);
+                            root.ctx-menu-open = true;
+                        }
+                        toggle-enabled => { root.toggle-row-enabled(idx); }
+                    }
+                }
+            }
+        }
+
+        // Bottom Selected-Row Full Detail Inspector Bar
+        if root.selected-row >= 0 && root.inspector-orig != "" : RowInspectorBar {
+            orig-name: root.inspector-orig;
+            new-name: root.inspector-new;
+            dir-path: root.inspector-dir;
+            meta-text: root.inspector-meta;
+            is-manual: root.inspector-manual;
+            diff-orig: root.inspector-diff-orig;
+            diff-new: root.inspector-diff-new;
+
+            open-manual-rename => { root.open-manual-rename(); }
+            clear-manual-override => { root.clear-manual-override(); }
+            copy-selected-orig => { root.copy-selected-orig(); }
+            copy-selected-new => { root.copy-selected-new(); }
+        }
+    }
+
+    // Right-Click Row Action Menu Overlay
+    if root.ctx-menu-open && root.selected-row >= 0 : RowContextMenu {
+        orig-name: root.inspector-orig;
+        is-manual: root.inspector-manual;
+        dismiss => { root.ctx-menu-open = false; }
+        open-manual-rename => { root.open-manual-rename(); }
+        clear-manual-override => { root.clear-manual-override(); }
+        copy-selected-orig => { root.copy-selected-orig(); }
+        copy-selected-new => { root.copy-selected-new(); }
+        keep-only-selected-ext => { root.keep-only-selected-ext(); }
+        exclude-selected-ext => { root.exclude-selected-ext(); }
+        reveal-selected-in-explorer => { root.reveal-selected-in-explorer(); }
+        remove-selected-row => { root.remove-selected-row(); }
+    }
+}

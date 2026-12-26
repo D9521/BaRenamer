@@ -1,0 +1,224 @@
+// CSV column import & preview table export dialog.
+
+import { ScrollView } from "std-widgets.slint";
+import { BaTokens } from "../tokens.slint";
+import { CsvPreviewRow } from "../types.slint";
+import {
+    BaCheckbox,
+    BaDialogFooter,
+    BaDialogHeader,
+    BaFlatButton,
+    BaModalFrame,
+} from "../components.slint";
+
+export component CsvDialog inherits BaModalFrame {
+    in property <string> source-name: "";
+    in property <int> row-count: 0;
+    in property <int> col-count: 0;
+    in property <string> headers-hint: "";
+    in property <[CsvPreviewRow]> preview-rows;
+    in-out property <bool> has-header: true;
+    in-out property <int> match-mode: 0; // 0=ByRowOrder, 1=ByFilenameColumn
+    in property <int> list-file-count: 0;
+
+    callback close();
+    callback import-csv();
+    callback clear-csv();
+    callback options-changed(bool, int);
+    callback apply-as-overrides();
+    callback export-preview-csv();
+
+    dialog-width: 670px;
+    dialog-height: 510px;
+
+    BaDialogHeader {
+        title: "CSV 資料匯入與改名清單匯出";
+        underline-width: 44px;
+        close => { root.close(); }
+    }
+
+    VerticalLayout {
+        vertical-stretch: 1;
+        padding: 16px;
+        spacing: 10px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            BaFlatButton {
+                text: "匯入 CSV 檔案…";
+                variant: 2;
+                height: 30px;
+                clicked => { root.import-csv(); }
+            }
+            if root.row-count > 0 : BaFlatButton {
+                text: "套用第 2 欄為新檔名";
+                variant: 1;
+                height: 30px;
+                enabled: root.list-file-count > 0;
+                clicked => { root.apply-as-overrides(); }
+            }
+            if root.row-count > 0 : BaFlatButton {
+                text: "清除 CSV";
+                variant: 0;
+                height: 30px;
+                clicked => { root.clear-csv(); }
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+            BaFlatButton {
+                text: "匯出目前預覽 CSV…";
+                variant: 1;
+                height: 30px;
+                enabled: root.list-file-count > 0;
+                clicked => { root.export-preview-csv(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                BaCheckbox {
+                    label: "首列為標題列";
+                    checked: root.has-header;
+                    toggled(v) => {
+                        root.has-header = v;
+                        root.options-changed(v, root.match-mode);
+                    }
+                }
+            }
+            Text {
+                text: "對應方式：";
+                font-family: BaTokens.font-ui;
+                font-size: 11.5px;
+                font-weight: 700;
+                color: BaTokens.muted;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    BaFlatButton {
+                        text: "依列表順序";
+                        variant: root.match-mode == 0 ? 2 : 0;
+                        height: 26px;
+                        font-size: 11px;
+                        clicked => {
+                            root.match-mode = 0;
+                            root.options-changed(root.has-header, 0);
+                        }
+                    }
+                    BaFlatButton {
+                        text: "依第 1 欄檔名匹配";
+                        variant: root.match-mode == 1 ? 2 : 0;
+                        height: 26px;
+                        font-size: 11px;
+                        clicked => {
+                            root.match-mode = 1;
+                            root.options-changed(root.has-header, 1);
+                        }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+        }
+
+        if root.row-count > 0 : Text {
+            text: "已載入：" + root.source-name + "（" + root.row-count + " 列 × " + root.col-count + " 欄）  " + root.headers-hint;
+            font-family: BaTokens.font-mono;
+            font-size: 11px;
+            color: BaTokens.status-ready-fg;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: BaTokens.radius-md;
+            border-width: 1px;
+            border-color: BaTokens.line;
+            background: BaTokens.paper-bg;
+            clip: true;
+
+            if root.row-count == 0 : VerticalLayout {
+                alignment: center;
+                padding: 20px;
+                spacing: 6px;
+                Text {
+                    text: "尚未匯入 CSV 資料";
+                    font-family: BaTokens.font-ui;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: BaTokens.navy;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "匯入後可在任意規則或動態目標目錄中使用 <CSV:1>、<CSV:2>… 引用對應欄位；\n或直接點「匯出目前預覽 CSV…」輸出 Excel 友善的對照報表。";
+                    font-family: BaTokens.font-ui;
+                    font-size: 11.5px;
+                    color: BaTokens.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.row-count > 0 : csv-scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    width: csv-scroll.visible-width;
+                    alignment: start;
+
+                    for r[i] in root.preview-rows : Rectangle {
+                        width: 100%;
+                        height: 30px;
+                        background: mod(i, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            Text {
+                                width: 34px;
+                                text: "#" + r.line-no;
+                                font-family: BaTokens.font-mono;
+                                font-size: 11px;
+                                color: BaTokens.muted;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: r.summary;
+                                font-family: BaTokens.font-mono;
+                                font-size: 11.5px;
+                                color: BaTokens.ink;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    BaDialogFooter {
+        Text {
+            horizontal-stretch: 1;
+            text: "提示：匯出檔自動帶 UTF-8 BOM，Microsoft Excel 開啟中文不亂碼。";
+            font-family: BaTokens.font-ui;
+            font-size: 11px;
+            color: BaTokens.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        BaFlatButton {
+            text: "關閉";
+            variant: 1;
+            height: 32px;
+            min-width: 76px;
+            clicked => { root.close(); }
+        }
+    }
+}

@@ -1,0 +1,192 @@
+// Single virtualized row in the preview ListView.
+
+import { BaTokens } from "../../tokens.slint";
+import { PreviewRowData } from "../../types.slint";
+import { BaCheckbox } from "../../components.slint";
+
+export component PreviewTableRow inherits Rectangle {
+    in property <PreviewRowData> data;
+    in property <int> idx;
+
+    callback row-clicked();
+    callback row-double-clicked();
+    callback row-right-clicked();
+    callback toggle-enabled();
+
+    height: BaTokens.row-height;
+    background: root.data.selected
+        ? #D8F1FF
+        : root.data.status-code >= 4
+            ? BaTokens.status-err-bg
+            : (mod(root.idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg);
+
+    TouchArea {
+        clicked => { root.row-clicked(); }
+        double-clicked => { root.row-double-clicked(); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down {
+                root.row-right-clicked();
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: root.data.selected ? BaTokens.cyan : #E8F0F5;
+    }
+
+    HorizontalLayout {
+        padding-right: 4px;
+
+        Rectangle {
+            width: 3px;
+            background: root.data.selected
+                ? BaTokens.navy
+                : root.data.status-code >= 4
+                    ? BaTokens.status-err-bar
+                    : root.data.status-code == 2
+                        ? BaTokens.status-warn-bar
+                        : root.data.status-code == 1
+                            ? BaTokens.status-ready-bar
+                            : transparent;
+        }
+
+        Rectangle {
+            width: 32px;
+            BaCheckbox {
+                x: 7px;
+                y: 3px;
+                checked: root.data.enabled;
+                toggled(_) => { root.toggle-enabled(); }
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 3;
+            min-width: 90px;
+            clip: true;
+            Text {
+                x: 6px;
+                width: parent.width - 10px;
+                height: 100%;
+                text: root.data.orig-name;
+                font-family: BaTokens.font-mono;
+                font-size: BaTokens.font-table;
+                color: root.data.enabled ? BaTokens.ink : BaTokens.disabled-fg;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 3;
+            min-width: 90px;
+            clip: true;
+            Text {
+                x: 6px;
+                width: parent.width - 10px;
+                height: 100%;
+                text: root.data.new-name;
+                font-family: BaTokens.font-mono;
+                font-size: BaTokens.font-table;
+                font-weight: root.data.changed || root.data.status-code >= 4 ? 700 : 400;
+                color: root.data.status-code >= 4
+                    ? BaTokens.status-err-fg
+                    : root.data.status-code == 2
+                        ? BaTokens.status-warn-fg
+                        : root.data.changed
+                            ? BaTokens.status-ready-fg
+                            : BaTokens.muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Rectangle {
+            width: 78px;
+            Rectangle {
+                x: 3px;
+                y: 4px;
+                width: parent.width - 6px;
+                height: 21px;
+                border-radius: 3px;
+                background: root.data.status-code >= 4
+                    ? #FADADA
+                    : root.data.status-code == 2
+                        ? BaTokens.status-warn-bg
+                        : root.data.status-code == 1
+                            ? BaTokens.status-ready-bg
+                            : transparent;
+
+                Text {
+                    text: root.data.status-text;
+                    font-family: BaTokens.font-ui;
+                    font-size: 11px;
+                    font-weight: root.data.status-code != 0 ? 700 : 400;
+                    color: root.data.status-code >= 4
+                        ? BaTokens.status-err-fg
+                        : root.data.status-code == 2
+                            ? BaTokens.status-warn-fg
+                            : root.data.status-code == 1
+                                ? BaTokens.status-ready-fg
+                                : BaTokens.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle {
+            width: 106px;
+            clip: true;
+            Text {
+                x: 4px;
+                width: parent.width - 6px;
+                height: 100%;
+                text: root.data.modified-text;
+                font-family: BaTokens.font-mono;
+                font-size: 11px;
+                color: BaTokens.muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Rectangle {
+            width: 68px;
+            clip: true;
+            Text {
+                x: 2px;
+                width: parent.width - 8px;
+                height: 100%;
+                text: root.data.size-text;
+                font-family: BaTokens.font-mono;
+                font-size: 11px;
+                color: BaTokens.muted;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 2;
+            min-width: 64px;
+            clip: true;
+            Text {
+                x: 6px;
+                width: parent.width - 10px;
+                height: 100%;
+                text: root.data.detail-text != "" ? root.data.detail-text : root.data.dir-path;
+                font-family: BaTokens.font-ui;
+                font-size: 11px;
+                color: root.data.detail-text != "" ? BaTokens.status-err-fg : BaTokens.muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

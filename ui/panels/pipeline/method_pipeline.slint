@@ -1,0 +1,173 @@
+// Left panel: stackable 13-method renaming pipeline.
+
+import { ScrollView } from "std-widgets.slint";
+import { BaTokens } from "../../tokens.slint";
+import { MethodCardData } from "../../types.slint";
+import { BaFlatButton, BaSectionBadge } from "../../components.slint";
+import { MethodCard } from "method_card.slint";
+import { MethodPickerGrid, QuickStarterPanel } from "method_picker.slint";
+
+export component MethodPipelinePanel inherits Rectangle {
+    in property <[MethodCardData]> methods;
+    in property <length> panel-width: 330px;
+    in property <int> regex-error-idx: -1;
+    in property <string> regex-error-msg: "";
+    in property <bool> all-collapsed: false;
+    in property <bool> can-undo-methods: false;
+    in property <bool> can-redo-methods: false;
+    in-out property <bool> add-menu-open: false;
+
+    callback add-method(int);
+    callback undo-methods();
+    callback redo-methods();
+    callback apply-quick-starter(int);
+    callback clear-methods();
+    callback toggle-all-methods();
+    callback toggle-collapse-all();
+    callback toggle-enabled(int, bool);
+    callback toggle-collapsed(int);
+    callback move-up(int);
+    callback move-down(int);
+    callback duplicate-card(int);
+    callback remove-card(int);
+    callback edit-text(int, string, string);
+    callback edit-flag(int, string, bool);
+    callback edit-int(int, string, int);
+    callback append-tag(int, string, string);
+    callback open-tag-browser();
+    callback open-regex-helper(int);
+
+    width: root.panel-width;
+    background: BaTokens.canvas-bg;
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 8px;
+
+        // Section Header: Badge + Add Rule Button (cleanly fits even at 260px min-width)
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: stretch;
+
+            BaSectionBadge {
+                text: "規則管線 (" + root.methods.length + ")";
+                width: 112px;
+            }
+
+            Rectangle { horizontal-stretch: 1; background: transparent; }
+
+            BaFlatButton {
+                text: root.add-menu-open ? "收合清單" : "+ 新增規則";
+                variant: 2;
+                height: 26px;
+                font-size: 11.5px;
+                pad-x: 8px;
+                clicked => { root.add-menu-open = !root.add-menu-open; }
+            }
+        }
+
+        // Dedicated Pipeline Edit History Row (clearly separated from top-bar Disk Batch Undo)
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton {
+                horizontal-stretch: 1;
+                icon-kind: 1;
+                text: "復原規則";
+                variant: 0;
+                height: 25px;
+                font-size: 11px;
+                pad-x: 6px;
+                enabled: root.can-undo-methods;
+                clicked => { root.undo-methods(); }
+            }
+            BaFlatButton {
+                horizontal-stretch: 1;
+                icon-kind: 2;
+                text: "重做規則";
+                variant: 0;
+                height: 25px;
+                font-size: 11px;
+                pad-x: 6px;
+                enabled: root.can-redo-methods;
+                clicked => { root.redo-methods(); }
+            }
+        }
+
+        // Secondary compact bulk-method bar when methods exist
+        if root.methods.length > 0 : HorizontalLayout {
+            spacing: 4px;
+            BaFlatButton {
+                horizontal-stretch: 1;
+                text: root.all-collapsed ? "全部展開" : "全部摺疊";
+                variant: 0;
+                height: 24px;
+                font-size: 11px;
+                pad-x: 6px;
+                clicked => { root.toggle-collapse-all(); }
+            }
+            BaFlatButton {
+                horizontal-stretch: 1;
+                text: "全啟 / 全停";
+                variant: 0;
+                height: 24px;
+                font-size: 11px;
+                pad-x: 6px;
+                clicked => { root.toggle-all-methods(); }
+            }
+            BaFlatButton {
+                text: "清空規則";
+                variant: 0;
+                height: 24px;
+                font-size: 11px;
+                pad-x: 6px;
+                clicked => { root.clear-methods(); }
+            }
+        }
+
+        if root.add-menu-open : MethodPickerGrid {
+            select-method(kind) => {
+                root.add-menu-open = false;
+                root.add-method(kind);
+            }
+        }
+
+        if root.methods.length == 0 : QuickStarterPanel {
+            apply-quick-starter(s) => { root.apply-quick-starter(s); }
+        }
+
+        // Scrollable stack of active method cards — explicitly stretched to visible-width!
+        if root.methods.length > 0 : method-scroll := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+
+            VerticalLayout {
+                width: method-scroll.visible-width;
+                spacing: 8px;
+                padding-right: 4px;
+                alignment: start;
+
+                for card[i] in root.methods : MethodCard {
+                    card: card;
+                    idx: i;
+                    total-count: root.methods.length;
+                    error-text: root.regex-error-idx == i ? root.regex-error-msg : "";
+                    toggle-enabled(idx, v) => { root.toggle-enabled(idx, v); }
+                    toggle-collapsed(idx) => { root.toggle-collapsed(idx); }
+                    move-up(idx) => { root.move-up(idx); }
+                    move-down(idx) => { root.move-down(idx); }
+                    duplicate-card(idx) => { root.duplicate-card(idx); }
+                    remove-card(idx) => { root.remove-card(idx); }
+                    edit-text(idx, k, v) => { root.edit-text(idx, k, v); }
+                    edit-flag(idx, k, v) => { root.edit-flag(idx, k, v); }
+                    edit-int(idx, k, v) => { root.edit-int(idx, k, v); }
+                    append-tag(idx, field, tag) => { root.append-tag(idx, field, tag); }
+                    open-tag-browser => { root.open-tag-browser(); }
+                    open-regex-helper(idx) => { root.open-regex-helper(idx); }
+                }
+            }
+        }
+    }
+}

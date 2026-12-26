@@ -4,12 +4,17 @@
 //! It is only parsed and sparsely cached when the active pipeline explicitly references
 //! `<Img ...>` or `<Audio ...>` tags.
 
+use crate::core::util::{SHA256_BUF_SIZE, compute_file_sha256_hex_with_buf};
+use lofty::config::ParseOptions;
 use lofty::prelude::{Accessor, TaggedFileExt};
-use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use lofty::probe::Probe;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 use std::path::Path;
+
+/// Default hard upper bound on cached metadata entries (prevents unbounded heap growth).
+pub const MAX_METADATA_CACHE_ENTRIES: usize = 50_000;
 
 /// Sparse cached metadata for a single file entry.
 #[derive(Debug, Default, Clone)]
@@ -32,19 +37,56 @@ pub struct LazyMeta {
     pub hash_loaded: bool,
 }
 
-/// Sparse cache keyed by `FileEntry::id`.
-#[derive(Debug, Default)]
+/// Sparse bounded FIFO cache keyed by `FileEntry::id`.
+#[derive(Debug)]
 pub struct MetadataCache {
     entries: HashMap<u32, LazyMeta>,
+    order: VecDeque<u32>,
+    max_entries: usize,
     exif_disk_reads: usize,
     audio_disk_reads: usize,
     hash_disk_reads: usize,
+    hash_buf: Option<Box<[u8]>>,
+}
+
+impl Default for MetadataCache {
+    fn default() -> Self {
+        Self::with_max_entries(MAX_METADATA_CACHE_ENTRIES)
+    }
 }
 
 impl MetadataCache {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a bounded `MetadataCache` evicting oldest entries once `max_entries` is reached.
+    #[must_use]
+    pub fn with_max_entries(max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            max_entries: max_entries.max(1),
+            exif_disk_reads: 0,
+            audio_disk_reads: 0,
+            hash_disk_reads: 0,
+            hash_buf: None,
+        }
+    }
+
+    /// Number of currently cached metadata entries.
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when no metadata entries are cached.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Number of times EXIF headers were actually read from disk (for lazy-load verification).
@@ -77,11 +119,13 @@ impl MetadataCache {
 
     /// Inserts pre-populated metadata (useful for testing or background preload results).
     pub fn insert(&mut self, entry_id: u32, meta: LazyMeta) {
+        self.reserve_slot(entry_id);
         self.entries.insert(entry_id, meta);
     }
 
     /// Lazily reads EXIF metadata from `path` if not yet cached for `entry_id`.
     pub fn ensure_exif(&mut self, entry_id: u32, path: &Path) -> &LazyMeta {
+        self.reserve_slot(entry_id);
         let slot = self.entries.entry(entry_id).or_default();
         if !slot.exif_loaded {
             self.exif_disk_reads += 1;
@@ -101,6 +145,7 @@ impl MetadataCache {
 
     /// Lazily reads audio metadata from `path` if not yet cached for `entry_id`.
     pub fn ensure_audio(&mut self, entry_id: u32, path: &Path) -> &LazyMeta {
+        self.reserve_slot(entry_id);
         let slot = self.entries.entry(entry_id).or_default();
         if !slot.audio_loaded {
             self.audio_disk_reads += 1;
@@ -116,19 +161,46 @@ impl MetadataCache {
 
     /// Lazily computes SHA-256 hex digest for `path` if not yet cached for `entry_id`.
     pub fn ensure_hash(&mut self, entry_id: u32, path: &Path) -> &LazyMeta {
-        let slot = self.entries.entry(entry_id).or_default();
-        if !slot.hash_loaded {
+        let needs_load = !self
+            .entries
+            .get(&entry_id)
+            .is_some_and(|meta| meta.hash_loaded);
+        if needs_load {
             self.hash_disk_reads += 1;
-            slot.sha256_hex = compute_file_sha256_hex(path);
+            let buf = self
+                .hash_buf
+                .get_or_insert_with(|| vec![0u8; SHA256_BUF_SIZE].into_boxed_slice());
+            let digest = compute_file_sha256_hex_with_buf(path, buf)
+                .ok()
+                .map(String::into_boxed_str);
+            self.reserve_slot(entry_id);
+            let slot = self.entries.entry(entry_id).or_default();
+            slot.sha256_hex = digest;
             slot.hash_loaded = true;
         }
-        slot
+        self.entries.entry(entry_id).or_default()
+    }
+
+    fn reserve_slot(&mut self, entry_id: u32) {
+        if self.entries.contains_key(&entry_id) {
+            return;
+        }
+        while self.entries.len() >= self.max_entries {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(entry_id);
     }
 
     /// Clears all cached metadata and frees heap allocations.
     pub fn clear_and_shrink(&mut self) {
         self.entries.clear();
         self.entries.shrink_to_fit();
+        self.order.clear();
+        self.order.shrink_to_fit();
+        self.hash_buf = None;
         self.exif_disk_reads = 0;
         self.audio_disk_reads = 0;
         self.hash_disk_reads = 0;
@@ -229,34 +301,20 @@ fn parse_hms(raw: &str) -> Option<(u8, u8, u8)> {
     }
 }
 
-fn compute_file_sha256_hex(path: &Path) -> Option<Box<str>> {
-    let mut file = File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024].into_boxed_slice();
-    loop {
-        let n = file.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        if let Some(chunk) = buf.get(..n) {
-            hasher.update(chunk);
-        }
-    }
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        crate::core::tags::append_fmt(&mut hex, format_args!("{b:02x}"));
-    }
-    Some(hex.into_boxed_str())
-}
-
 fn read_audio_fields(path: &Path) -> LazyMeta {
     let mut meta = LazyMeta {
         audio_loaded: true,
         ..LazyMeta::default()
     };
 
-    let Ok(tagged) = lofty::read_from_path(path) else {
+    // Skip audio stream property decoding and embedded cover artwork to minimize I/O & heap use.
+    let parse_opts = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    let Ok(probe) = Probe::open(path) else {
+        return meta;
+    };
+    let Ok(tagged) = probe.options(parse_opts).read() else {
         return meta;
     };
 

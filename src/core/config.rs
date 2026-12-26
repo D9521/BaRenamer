@@ -9,8 +9,13 @@ use crate::core::error::CoreError;
 use crate::core::pipeline::MethodNode;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Marker file placed beside `BaRenamer.exe` to enable Portable Mode.
 pub const PORTABLE_MARKER_FILE: &str = "portable";
@@ -413,13 +418,40 @@ impl AppConfig {
         StorageLayout::standard_data_dir_default().join(CONFIG_FILE_NAME)
     }
 
-    /// Loads config from `path`, gracefully falling back to defaults if missing or corrupt.
+    /// Loads config from `path`, gracefully falling back to defaults if missing, oversized, or corrupt.
     #[must_use]
     pub fn load_from(path: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(path) else {
+        let Ok(raw) = read_utf8_bounded(path, MAX_CONFIG_FILE_BYTES) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
+        cfg.sanitize_bounds();
+        cfg
+    }
+
+    /// Clamps persisted numeric settings to safe ergonomic bounds after deserialization.
+    pub fn sanitize_bounds(&mut self) {
+        self.window_width = if self.window_width.is_finite() {
+            self.window_width.clamp(960.0, 3840.0)
+        } else {
+            1280.0
+        };
+        self.window_height = if self.window_height.is_finite() {
+            self.window_height.clamp(600.0, 2160.0)
+        } else {
+            780.0
+        };
+        self.left_panel_width = if self.left_panel_width.is_finite() {
+            self.left_panel_width.clamp(260.0, 580.0)
+        } else {
+            330.0
+        };
+        self.debounce_ms = self.debounce_ms.clamp(20, 400);
+        self.conflict_start = self.conflict_start.clamp(1, 99);
+        self.conflict_pad = self.conflict_pad.clamp(1, 4);
+        self.last_folder_import_mode = self.last_folder_import_mode.clamp(0, 2);
+        self.undo_max_batches = self.undo_max_batches.clamp(5, 500);
+        self.undo_retention_days = self.undo_retention_days.clamp(1, 365);
     }
 
     #[must_use]
@@ -427,18 +459,14 @@ impl AppConfig {
         Self::load_from(&Self::default_path())
     }
 
-    /// Persists config to `path` cleanly.
+    /// Persists config to `path` atomically only when the serialized content actually changed.
     ///
     /// # Errors
     /// Returns `CoreError` if directory creation, JSON serialization, or writing fails.
     pub fn save_to(&self, path: &Path) -> Result<(), CoreError> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
-        }
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(path, json).map_err(|e| CoreError::io(path, e))
+        let _wrote = write_bytes_atomic_if_changed(path, json.as_bytes())?;
+        Ok(())
     }
 
     /// # Errors
@@ -475,4 +503,97 @@ impl AppConfig {
             _ => "_".to_string(),
         };
     }
+}
+
+/// Reads a UTF-8 file with a strict byte ceiling (guards against OOM on oversized/malformed files).
+pub(crate) fn read_utf8_bounded(path: &Path, max_bytes: u64) -> io::Result<String> {
+    let file = File::open(path)?;
+    if let Ok(meta) = file.metadata()
+        && meta.len() > max_bytes
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("檔案大小超過安全上限 ({max_bytes} 位元組)"),
+        ));
+    }
+    let cap = usize::try_from(max_bytes.min(64 * 1024)).unwrap_or(64 * 1024);
+    let mut buf = Vec::with_capacity(cap);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("檔案大小超過安全上限 ({max_bytes} 位元組)"),
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Writes `content` to `path` via a same-directory temporary file and atomic rename,
+/// skipping disk I/O completely when `path` already holds identical bytes.
+pub(crate) fn write_bytes_atomic_if_changed(
+    path: &Path,
+    content: &[u8],
+) -> Result<bool, CoreError> {
+    if is_existing_file_identical(path, content) {
+        return Ok(false);
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = parent {
+        fs::create_dir_all(dir).map_err(|e| CoreError::io(dir, e))?;
+    }
+    let tmp_path = create_and_write_temp_file(path, parent, content)?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        drop(fs::remove_file(&tmp_path));
+        return Err(CoreError::io(path, err));
+    }
+    Ok(true)
+}
+
+fn is_existing_file_identical(path: &Path, content: &[u8]) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let expected_len = u64::try_from(content.len()).unwrap_or(u64::MAX);
+    if !meta.is_file() || meta.len() != expected_len {
+        return false;
+    }
+    fs::read(path).is_ok_and(|existing| existing.as_slice() == content)
+}
+
+fn create_and_write_temp_file(
+    target: &Path,
+    parent: Option<&Path>,
+    content: &[u8],
+) -> Result<PathBuf, CoreError> {
+    let dir = parent.unwrap_or_else(|| Path::new("."));
+    let stem = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("barenamer");
+    let pid = std::process::id();
+
+    for _ in 0..128 {
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = dir.join(format!(".{stem}.{pid}.{seq}.tmp"));
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(CoreError::io(&tmp_path, e)),
+        };
+        if let Err(err) = file.write_all(content).and_then(|()| file.flush()) {
+            drop(file);
+            drop(fs::remove_file(&tmp_path));
+            return Err(CoreError::io(&tmp_path, err));
+        }
+        return Ok(tmp_path);
+    }
+    Err(CoreError::io(
+        target,
+        io::Error::new(io::ErrorKind::AlreadyExists, "無法建立原子寫入暫存檔"),
+    ))
 }

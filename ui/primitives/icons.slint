@@ -1,0 +1,121 @@
+// Font-independent crisp vector Path icons for BA-style UI primitives.
+
+import { BaTokens } from "../tokens.slint";
+
+// Crisp vector play triangle icon (never depends on system font glyphs).
+export component BaPlayIcon inherits Path {
+    in property <color> icon-color: BaTokens.navy;
+    width: 10px;
+    height: 10px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    fill: root.icon-color;
+    MoveTo { x: 2; y: 1; }
+    LineTo { x: 9; y: 5; }
+    LineTo { x: 2; y: 9; }
+    Close {}
+}
+
+// Crisp vector chevron icon for expand/collapse & sort indicators.
+export component BaChevronIcon inherits Path {
+    // dir: 0=down, 2=up
+    in property <int> dir: 0;
+    in property <color> icon-color: BaTokens.icon;
+    width: 10px;
+    height: 10px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    fill: root.icon-color;
+
+    MoveTo { x: 1.5; y: root.dir == 2 ? 7.5 : 3; }
+    LineTo { x: 8.5; y: root.dir == 2 ? 7.5 : 3; }
+    LineTo { x: 5; y: root.dir == 2 ? 2.5 : 7.5; }
+    Close {}
+}
+
+// Crisp vector close "X" icon.
+export component BaCloseIcon inherits Path {
+    in property <color> icon-color: BaTokens.icon;
+    width: 10px;
+    height: 10px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    stroke: root.icon-color;
+    stroke-width: 1.8px;
+    fill: transparent;
+    MoveTo { x: 2; y: 2; }
+    LineTo { x: 8; y: 8; }
+    MoveTo { x: 8; y: 2; }
+    LineTo { x: 2; y: 8; }
+}
+
+// Crisp font-independent vector Undo arrow (left-return hook).
+export component BaUndoIcon inherits Path {
+    in property <color> icon-color: BaTokens.icon;
+    width: 12px;
+    height: 12px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: root.icon-color;
+    stroke-width: 1.55px;
+    fill: transparent;
+    MoveTo { x: 5.2; y: 1.8; }
+    LineTo { x: 2.0; y: 4.5; }
+    LineTo { x: 5.2; y: 7.2; }
+    MoveTo { x: 2.4; y: 4.5; }
+    LineTo { x: 7.6; y: 4.5; }
+    LineTo { x: 9.8; y: 6.4; }
+    LineTo { x: 9.8; y: 8.2; }
+    LineTo { x: 7.6; y: 10.0; }
+    LineTo { x: 4.4; y: 10.0; }
+}
+
+// Crisp font-independent vector Redo arrow (right-return hook).
+export component BaRedoIcon inherits Path {
+    in property <color> icon-color: BaTokens.icon;
+    width: 12px;
+    height: 12px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: root.icon-color;
+    stroke-width: 1.55px;
+    fill: transparent;
+    MoveTo { x: 6.8; y: 1.8; }
+    LineTo { x: 10.0; y: 4.5; }
+    LineTo { x: 6.8; y: 7.2; }
+    MoveTo { x: 9.6; y: 4.5; }
+    LineTo { x: 4.4; y: 4.5; }
+    LineTo { x: 2.2; y: 6.4; }
+    LineTo { x: 2.2; y: 8.2; }
+    LineTo { x: 4.4; y: 10.0; }
+    LineTo { x: 7.6; y: 10.0; }
+}
+
+// Crisp font-independent vector right arrow for diff/mapping indicators.
+export component BaArrowRightIcon inherits Path {
+    in property <color> icon-color: BaTokens.icon;
+    width: 12px;
+    height: 10px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 12;
+    viewbox-height: 10;
+    stroke: root.icon-color;
+    stroke-width: 1.6px;
+    fill: transparent;
+    MoveTo { x: 1.5; y: 5.0; }
+    LineTo { x: 10.0; y: 5.0; }
+    MoveTo { x: 6.8; y: 2.0; }
+    LineTo { x: 10.2; y: 5.0; }
+    LineTo { x: 6.8; y: 8.0; }
+}

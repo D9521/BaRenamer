@@ -1,0 +1,209 @@
+// Named preset library manager + JSON import/export dialog.
+
+import { ScrollView } from "std-widgets.slint";
+import { BaTokens } from "../tokens.slint";
+import { SavedPresetItem } from "../types.slint";
+import {
+    BaDialogFooter,
+    BaDialogHeader,
+    BaFlatButton,
+    BaInput,
+    BaModalFrame,
+} from "../components.slint";
+
+export component PresetManagerDialog inherits BaModalFrame {
+    in property <[SavedPresetItem]> presets;
+    in property <int> current-method-count: 0;
+    in-out property <string> save-name: "";
+
+    callback close();
+    callback apply-saved-preset(int);
+    callback delete-saved-preset(int);
+    callback save-named-preset(string);
+    callback import-json-preset();
+    callback export-json-preset();
+
+    dialog-width: 620px;
+    dialog-height: 500px;
+
+    BaDialogHeader {
+        title: "我的預設方案 (Presets)";
+        underline-width: 44px;
+        close => { root.close(); }
+    }
+
+    VerticalLayout {
+        vertical-stretch: 1;
+        padding: 16px;
+        spacing: 12px;
+
+        // Save current pipeline row
+        Rectangle {
+            border-radius: BaTokens.radius-md;
+            border-width: 1px;
+            border-color: BaTokens.panel-border;
+            background: BaTokens.paper-bg;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+                Text {
+                    text: "將目前 " + root.current-method-count + " 條規則存為常用預設：";
+                    font-family: BaTokens.font-ui;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: BaTokens.navy;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    BaInput {
+                        horizontal-stretch: 1;
+                        text <=> root.save-name;
+                        placeholder: "輸入預設名稱，例如：相機照片整理";
+                    }
+                    BaFlatButton {
+                        text: "儲存預設";
+                        variant: 2;
+                        height: 28px;
+                        enabled: root.current-method-count > 0 && root.save-name != "";
+                        clicked => {
+                            root.save-named-preset(root.save-name);
+                            root.save-name = "";
+                        }
+                    }
+                }
+            }
+        }
+
+        // Saved presets list
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: BaTokens.radius-md;
+            border-width: 1px;
+            border-color: BaTokens.line;
+            background: BaTokens.paper-bg;
+            clip: true;
+
+            if root.presets.length == 0 : VerticalLayout {
+                alignment: center;
+                padding: 18px;
+                spacing: 6px;
+                Text {
+                    text: "尚未儲存任何常用預設";
+                    font-family: BaTokens.font-ui;
+                    font-size: 13px;
+                    font-weight: 700;
+                    color: BaTokens.navy;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "在上方輸入名稱即可把目前的規則存起來，之後點一下就能快速切換";
+                    font-family: BaTokens.font-ui;
+                    font-size: 11.5px;
+                    color: BaTokens.muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.presets.length > 0 : preset-scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+
+                VerticalLayout {
+                    width: preset-scroll.visible-width;
+                    alignment: start;
+
+                    for item[idx] in root.presets : Rectangle {
+                        width: 100%;
+                        height: 54px;
+                        background: mod(idx, 2) == 0 ? BaTokens.paper-bg : BaTokens.zebra-bg;
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            width: 100%;
+                            height: 1px;
+                            background: #EAF0F4;
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 12px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: item.name + "  (" + item.count + " 條規則)";
+                                    font-family: BaTokens.font-ui;
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    color: BaTokens.navy;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: item.summary;
+                                    font-family: BaTokens.font-mono;
+                                    font-size: 10.5px;
+                                    color: BaTokens.muted;
+                                    overflow: elide;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    BaFlatButton {
+                                        text: "套用";
+                                        variant: 2;
+                                        height: 26px;
+                                        font-size: 11px;
+                                        clicked => { root.apply-saved-preset(idx); }
+                                    }
+                                    BaFlatButton {
+                                        text: "刪除";
+                                        variant: 0;
+                                        height: 26px;
+                                        font-size: 11px;
+                                        clicked => { root.delete-saved-preset(idx); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    BaDialogFooter {
+        pad-x: 16px;
+        spacing: 8px;
+
+        BaFlatButton {
+            text: "匯入 .json…";
+            variant: 1;
+            height: 30px;
+            clicked => { root.import-json-preset(); }
+        }
+        BaFlatButton {
+            text: "匯出 .json…";
+            variant: 1;
+            height: 30px;
+            enabled: root.current-method-count > 0;
+            clicked => { root.export-json-preset(); }
+        }
+        Rectangle { horizontal-stretch: 1; background: transparent; }
+        BaFlatButton {
+            text: "關閉";
+            variant: 0;
+            height: 30px;
+            min-width: 72px;
+            clicked => { root.close(); }
+        }
+    }
+}

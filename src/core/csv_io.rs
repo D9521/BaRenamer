@@ -2,11 +2,15 @@
 //! and UTF-8 BOM preview/audit CSV exporter.
 
 use crate::core::collision::normalize_name_key;
+use crate::core::config::read_utf8_bounded;
 use crate::core::model::{DirPool, FileEntry, PreviewResult};
 use crate::core::tags::{append_fmt, unix_secs_to_local};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+
+/// Upper bound (32 MiB) for importing CSV files into memory.
+pub const MAX_CSV_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// How imported CSV rows are matched to file entries during pipeline evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,16 +68,16 @@ impl CsvTable {
         table
     }
 
-    /// Loads a CSV file from disk (UTF-8 / UTF-8 BOM).
+    /// Loads a CSV file from disk (UTF-8 / UTF-8 BOM) with a 32 MiB safety ceiling.
     ///
     /// # Errors
-    /// Returns an I/O error if reading fails.
+    /// Returns an I/O error if reading fails or the file exceeds `MAX_CSV_FILE_BYTES`.
     pub fn load_file(
         path: &Path,
         has_header: bool,
         match_mode: CsvMatchMode,
     ) -> std::io::Result<Self> {
-        let text = fs::read_to_string(path)?;
+        let text = read_csv_file_bounded(path)?;
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -228,13 +232,32 @@ pub fn export_preview_csv(
     fs::write(path, content)
 }
 
+/// Reads a CSV file from disk enforcing `MAX_CSV_FILE_BYTES` to prevent OOM.
+///
+/// # Errors
+/// Returns an I/O error if reading fails or the file exceeds `MAX_CSV_FILE_BYTES`.
+pub fn read_csv_file_bounded(path: &Path) -> std::io::Result<String> {
+    read_utf8_bounded(path, MAX_CSV_FILE_BYTES)
+}
+
+fn is_formula_injection_prefix(field: &str) -> bool {
+    field.starts_with(['=', '+', '-', '@', '\t', '\r'])
+}
+
 fn push_csv_field(out: &mut String, field: &str) {
+    let neutralize = is_formula_injection_prefix(field);
     let needs_quote = field.contains([',', '"', '\r', '\n']);
     if !needs_quote {
+        if neutralize {
+            out.push('\'');
+        }
         out.push_str(field);
         return;
     }
     out.push('"');
+    if neutralize {
+        out.push('\'');
+    }
     for ch in field.chars() {
         if ch == '"' {
             out.push_str("\"\"");
@@ -268,19 +291,9 @@ fn parse_csv_records(input: &str, delimiter: char) -> Vec<Vec<String>> {
 
     while let Some(ch) = chars.next() {
         if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    field.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                field.push(ch);
-            }
+            step_quoted_csv_char(ch, &mut chars, &mut field, &mut in_quotes);
             continue;
         }
-
         if ch == '"' && field.is_empty() {
             in_quotes = true;
         } else if ch == delimiter {
@@ -301,4 +314,20 @@ fn parse_csv_records(input: &str, delimiter: char) -> Vec<Vec<String>> {
         rows.push(row);
     }
     rows
+}
+
+fn step_quoted_csv_char(
+    ch: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    field: &mut String,
+    in_quotes: &mut bool,
+) {
+    if ch != '"' {
+        field.push(ch);
+    } else if chars.peek() == Some(&'"') {
+        chars.next();
+        field.push('"');
+    } else {
+        *in_quotes = false;
+    }
 }

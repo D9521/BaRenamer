@@ -1,0 +1,198 @@
+// Shared modal and feedback layout primitives with built-in symmetric padding
+// and explicit vertical centering to satisfy Slint layout guardrails.
+
+import { BaTokens } from "../tokens.slint";
+
+// Crisp vector close "X" icon shared by BaDialogHeader and BaComponents.
+export component BaModalCloseIcon inherits Path {
+    in property <color> icon-color: BaTokens.ink;
+    width: 10px;
+    height: 10px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    stroke: root.icon-color;
+    stroke-width: 1.8px;
+    fill: transparent;
+    MoveTo { x: 2; y: 2; }
+    LineTo { x: 8; y: 8; }
+    MoveTo { x: 8; y: 2; }
+    LineTo { x: 2; y: 8; }
+}
+
+// Modal backdrop + centered card container.
+// Set dialog-height > 0px for fixed/scrollable modals, or leave 0px for auto-fit content height.
+export component BaModalFrame inherits Rectangle {
+    in property <length> dialog-width: 480px;
+    in property <length> dialog-height: 0px;
+    in property <color> card-bg: BaTokens.popup-bg;
+
+    background: BaTokens.scrim;
+    TouchArea {}
+
+    VerticalLayout {
+        alignment: center;
+        padding: 24px;
+
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: min(root.dialog-width, root.width - 48px);
+                min-height: root.dialog-height > 0px ? min(root.dialog-height, root.height - 48px) : 0px;
+                max-height: root.dialog-height > 0px ? min(root.dialog-height, root.height - 48px) : (root.height - 48px);
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: BaTokens.navy;
+                background: root.card-bg;
+                clip: true;
+
+                VerticalLayout {
+                    @children
+                }
+            }
+        }
+    }
+}
+
+// Symmetric 50px modal header with centered title, BA yellow accent line, optional close button,
+// and integrated 1px bottom divider.
+export component BaDialogHeader inherits Rectangle {
+    in property <string> title;
+    in property <bool> show-close: true;
+    in property <bool> close-enabled: true;
+    in property <length> underline-width: 48px;
+    callback close();
+
+    height: 51px;
+    vertical-stretch: 0;
+    background: BaTokens.dialog-header-bg;
+
+    VerticalLayout {
+        Rectangle {
+            height: 50px;
+            background: transparent;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+
+                if root.show-close : Rectangle {
+                    width: 30px;
+                    horizontal-stretch: 0;
+                    background: transparent;
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+
+                    Text {
+                        text: root.title;
+                        font-family: BaTokens.font-ui;
+                        font-size: BaTokens.font-title;
+                        font-weight: 800;
+                        color: BaTokens.navy;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: root.underline-width;
+                            height: 3px;
+                            background: BaTokens.yellow-line;
+                        }
+                    }
+                }
+
+                if root.show-close : VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 4px;
+                        background: root.close-enabled && close-ta.has-hover ? BaTokens.btn-pale : transparent;
+
+                        if root.close-enabled : BaModalCloseIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            icon-color: BaTokens.ink;
+                        }
+
+                        close-ta := TouchArea {
+                            enabled: root.close-enabled;
+                            mouse-cursor: root.close-enabled ? pointer : default;
+                            clicked => { root.close(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: BaTokens.line;
+        }
+    }
+}
+
+// Fixed-height 56px modal footer with 1px top divider, explicit vertical centering,
+// and symmetric horizontal padding (>= 16px).
+export component BaDialogFooter inherits Rectangle {
+    in property <length> spacing: 10px;
+    in property <length> pad-x: 18px;
+
+    height: 57px;
+    vertical-stretch: 0;
+    background: BaTokens.paper-bg;
+
+    VerticalLayout {
+        Rectangle {
+            height: 1px;
+            background: BaTokens.line;
+        }
+
+        Rectangle {
+            height: 56px;
+            background: transparent;
+
+            VerticalLayout {
+                alignment: center;
+
+                HorizontalLayout {
+                    padding-left: root.pad-x;
+                    padding-right: root.pad-x;
+                    spacing: root.spacing;
+                    @children
+                }
+            }
+        }
+    }
+}
+
+// Shared inline error feedback banner used across MethodCard, RegexHelperDialog, and UpdateDialog.
+export component BaErrorBanner inherits Rectangle {
+    in property <string> text;
+    in property <length> pad: 8px;
+    in property <length> font-size: 11.5px;
+
+    border-radius: 4px;
+    background: BaTokens.status-err-bg;
+
+    VerticalLayout {
+        padding: root.pad;
+
+        Text {
+            text: root.text;
+            font-family: BaTokens.font-ui;
+            font-size: root.font-size;
+            color: BaTokens.status-err-fg;
+            wrap: word-wrap;
+        }
+    }
+}

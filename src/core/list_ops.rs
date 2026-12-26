@@ -3,12 +3,13 @@
 
 use crate::core::collision::{normalize_dir_key, normalize_name_key};
 use crate::core::model::{DirPool, FileEntry, PreviewResult};
-use crate::core::regex_tools::{format_regex_error_zh, wildcard_to_regex_pattern};
-use regex::RegexBuilder;
+use crate::core::regex_tools::{
+    compile_bounded_regex, format_regex_error_zh, wildcard_to_regex_pattern,
+};
+use crate::core::util::{normalized_path_key, splitmix64, time_entropy_u64};
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Pattern matching mode for batch check/uncheck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,10 +50,7 @@ pub fn batch_check_by_pattern(
         PatternMatchMode::Wildcard => wildcard_to_regex_pattern(pattern),
         PatternMatchMode::Regex => pattern.to_string(),
     };
-    let re = RegexBuilder::new(&expr)
-        .case_insensitive(!case_sensitive)
-        .build()
-        .map_err(|e| format_regex_error_zh(&e))?;
+    let re = compile_bounded_regex(&expr, case_sensitive).map_err(|e| format_regex_error_zh(&e))?;
 
     let mut matched = 0usize;
     for entry in entries.iter_mut() {
@@ -94,12 +92,7 @@ pub fn shuffle_order(entries: &mut [FileEntry], previews: &mut [PreviewResult], 
 /// Generates a non-zero time-based seed suitable for interactive list shuffling.
 #[must_use]
 pub fn time_shuffle_seed() -> u64 {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0xA5A5_5A5A_u64, |d| {
-            u64::try_from(d.as_nanos() & u128::from(u64::MAX)).unwrap_or(0xA5A5_5A5A)
-        });
-    nanos ^ 0xD1B5_4A32_D192_ED03
+    time_entropy_u64(0xA5A5_5A5A_u64, 0xD1B5_4A32_D192_ED03)
 }
 
 /// Builds a normalized `(dir_key, name_key)` lookup set from a list of failed source paths.
@@ -108,14 +101,7 @@ pub fn normalize_path_keys<'a, I>(paths: I) -> HashSet<(String, String)>
 where
     I: IntoIterator<Item = &'a Path>,
 {
-    paths
-        .into_iter()
-        .map(|p| {
-            let parent = p.parent().unwrap_or_else(|| Path::new(""));
-            let name = p.file_name().map_or_default(|s| s.to_string_lossy());
-            (normalize_dir_key(parent), normalize_name_key(&name))
-        })
-        .collect()
+    paths.into_iter().map(normalized_path_key).collect()
 }
 
 /// Checks whether `entry` matches one of the normalized `(dir_key, name_key)` keys.
@@ -127,13 +113,4 @@ pub fn entry_in_path_keys<S: BuildHasher>(
 ) -> bool {
     let dir = dirs.get(entry.dir_id).unwrap_or_else(|| Path::new(""));
     keys.contains(&(normalize_dir_key(dir), normalize_name_key(&entry.name)))
-}
-
-#[inline]
-fn splitmix64(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = x;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }

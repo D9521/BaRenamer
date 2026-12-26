@@ -1,16 +1,19 @@
 //! Application UI controller modules (binary-crate only; keeps `core` UI-free).
 
 pub mod callbacks_csv;
+pub mod callbacks_execution;
 pub mod callbacks_files;
 pub mod callbacks_pipeline;
-pub mod callbacks_system;
+pub mod callbacks_rows;
+pub mod callbacks_settings;
+pub mod callbacks_update;
 pub mod mem_audit;
 pub mod state;
 pub mod worker_events;
 
 use crate::AppWindow;
+use crate::ui_bridge::table_model::format_unix_time_with_fmt;
 use barenamer::core::model::BatchMode;
-use chrono::{Local, TimeZone};
 use slint::Weak;
 use state::AppState;
 use std::cell::RefCell;
@@ -52,10 +55,8 @@ where
 }
 
 pub fn format_unix_time(unix_secs: i64) -> String {
-    Local.timestamp_opt(unix_secs, 0).single().map_or_else(
-        || unix_secs.to_string(),
-        |dt| dt.format("%Y-%m-%d %H:%M:%S").to_string(),
-    )
+    let fallback = unix_secs.to_string();
+    format_unix_time_with_fmt(unix_secs, "%Y-%m-%d %H:%M:%S", &fallback)
 }
 
 pub fn batch_mode_label(mode: BatchMode) -> &'static str {
@@ -69,9 +70,17 @@ pub fn batch_mode_label(mode: BatchMode) -> &'static str {
 pub fn open_in_explorer(path: &Path, select_item: bool) {
     #[cfg(windows)]
     {
+        use std::ffi::OsString;
+        use std::os::windows::process::CommandExt;
+
         let mut cmd = std::process::Command::new("explorer.exe");
-        if select_item {
-            cmd.arg(format!("/select,{}", path.display()));
+        let has_quote = path.to_string_lossy().contains('"');
+        if select_item && !has_quote {
+            // Quote the target path inside `/select,"<path>"` so filenames containing commas work.
+            let mut raw = OsString::from("/select,\"");
+            raw.push(path.as_os_str());
+            raw.push("\"");
+            cmd.raw_arg(raw);
         } else {
             cmd.arg(path);
         }
@@ -101,5 +110,7 @@ pub fn wire_all_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     callbacks_files::wire_file_and_table_callbacks(app, state);
     callbacks_pipeline::wire_pipeline_and_preset_callbacks(app, state);
     callbacks_csv::wire_csv_callbacks(app, state);
-    callbacks_system::wire_system_and_execution_callbacks(app, state);
+    callbacks_settings::wire_settings_callbacks(app, state);
+    callbacks_update::wire_update_callbacks(app, state);
+    callbacks_execution::wire_execution_callbacks(app, state);
 }

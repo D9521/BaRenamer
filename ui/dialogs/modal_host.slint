@@ -1,0 +1,387 @@
+// Centralized host for all application modal overlays and Escape-key dismissal routing.
+
+import {
+    CsvPreviewRow,
+    FailureItem,
+    RegexCaptureRow,
+    RegexRecipeItem,
+    SavedPresetItem,
+    SettingsData,
+    TagCatalogItem,
+    UndoBatchItem,
+    UndoOpRow,
+} from "../types.slint";
+import { AddFolderDialog } from "add_folder.slint";
+import { BatchConfirmDialog } from "batch_confirm.slint";
+import { BatchSelectDialog } from "batch_select.slint";
+import { CsvDialog } from "csv_dialog.slint";
+import { ManualRenameDialog } from "manual_rename.slint";
+import { PresetManagerDialog } from "preset_manager.slint";
+import { ProgressOverlay } from "progress_overlay.slint";
+import { RegexHelperDialog } from "regex_helper.slint";
+import { SettingsDialog } from "settings/settings_dialog.slint";
+import { TagBrowserDialog } from "tag_browser.slint";
+import { UndoBatchDialog } from "undo_batch.slint";
+import { UpdateDialog } from "update_dialog.slint";
+
+export component ModalHost inherits Rectangle {
+    // --- Visibility Flags ---
+    in-out property <bool> show-add-folder: false;
+    in-out property <bool> show-preset-manager: false;
+    in-out property <bool> show-regex-helper: false;
+    in-out property <bool> show-manual-rename: false;
+    in-out property <bool> show-update-dialog: false;
+    in-out property <bool> show-settings: false;
+    in-out property <bool> show-tag-browser: false;
+    in-out property <bool> show-csv-dialog: false;
+    in-out property <bool> show-batch-confirm: false;
+    in-out property <bool> show-undo-dialog: false;
+    in-out property <bool> show-batch-select: false;
+    in-out property <bool> show-progress: false;
+
+    // --- Shared Context ---
+    in property <int> method-count: 0;
+    in property <int> stat-total: 0;
+    in property <string> inspector-orig: "";
+    in property <bool> inspector-manual: false;
+
+    // --- Add Folder ---
+    in-out property <bool> folder-opt-recursive: true;
+    in-out property <string> folder-opt-extensions: "";
+    in-out property <int> folder-opt-mode: 0;
+
+    // --- Settings & Presets ---
+    in-out property <SettingsData> settings-draft;
+    in property <[SavedPresetItem]> saved-presets;
+
+    // --- Regex Helper ---
+    in-out property <int> regex-helper-tab: 0;
+    in property <[RegexRecipeItem]> regex-recipes;
+    in-out property <string> regex-test-pattern: "";
+    in-out property <string> regex-test-replace: "";
+    in-out property <string> regex-test-sample: "";
+    in property <string> regex-test-result: "";
+    in property <string> regex-test-error: "";
+    in property <int> regex-test-match-count: 0;
+    in property <[RegexCaptureRow]> regex-test-captures;
+
+    // --- Manual Rename ---
+    in-out property <string> manual-rename-draft: "";
+
+    // --- Auto-Update ---
+    in property <string> update-current-version: "";
+    in property <string> update-new-version: "";
+    in property <string> update-size-text: "";
+    in property <string> update-notes: "";
+    in property <bool> update-downloading: false;
+    in property <float> update-progress: 0.0;
+    in property <string> update-status-text: "";
+    in property <string> update-error-text: "";
+
+    // --- Tag Browser ---
+    in-out property <int> tag-browser-cat: 0;
+    in property <[TagCatalogItem]> tag-catalog;
+
+    // --- CSV ---
+    in property <string> csv-source-name: "";
+    in property <int> csv-row-count: 0;
+    in property <int> csv-col-count: 0;
+    in property <string> csv-headers-hint: "";
+    in property <[CsvPreviewRow]> csv-preview-rows;
+    in-out property <bool> csv-has-header: true;
+    in-out property <int> csv-match-mode: 0;
+
+    // --- Batch Confirm & Undo ---
+    in property <string> confirm-mode-label: "重新命名";
+    in property <int> confirm-change-count: 0;
+    in property <string> confirm-target-info: "";
+    in property <[UndoBatchItem]> undo-batches;
+    in property <int> undo-selected-batch: -1;
+    in property <[UndoOpRow]> undo-ops;
+    in property <int> undo-selected-count: 0;
+
+    // --- Batch Select ---
+    in-out property <string> batch-select-pattern: "";
+    in-out property <int> batch-select-mode: 1;
+    in-out property <bool> batch-select-case: false;
+
+    // --- Progress ---
+    in property <string> progress-title: "";
+    in property <string> progress-message: "";
+    in property <float> progress-value: 0.0;
+    in property <bool> progress-done: false;
+    in property <bool> progress-can-cancel: false;
+    in property <bool> progress-cancelling: false;
+    in property <bool> progress-can-quick-undo: false;
+    in property <bool> progress-can-retry-failed: false;
+    in property <[FailureItem]> progress-failures;
+
+    out property <bool> any-modal-open:
+        root.show-settings || root.show-undo-dialog || root.show-add-folder
+        || root.show-tag-browser || root.show-batch-confirm || root.show-csv-dialog
+        || root.show-batch-select || root.show-preset-manager || root.show-regex-helper
+        || root.show-manual-rename || root.show-update-dialog || root.show-progress;
+
+    public function handle-escape() -> bool {
+        if root.show-manual-rename { root.show-manual-rename = false; return true; }
+        if root.show-update-dialog && !root.update-downloading { root.show-update-dialog = false; return true; }
+        if root.show-regex-helper { root.show-regex-helper = false; return true; }
+        if root.show-preset-manager { root.show-preset-manager = false; return true; }
+        if root.show-csv-dialog { root.show-csv-dialog = false; return true; }
+        if root.show-batch-select { root.show-batch-select = false; return true; }
+        if root.show-tag-browser { root.show-tag-browser = false; return true; }
+        if root.show-batch-confirm { root.show-batch-confirm = false; return true; }
+        if root.show-add-folder { root.show-add-folder = false; return true; }
+        if root.show-settings { root.show-settings = false; return true; }
+        if root.show-undo-dialog { root.show-undo-dialog = false; return true; }
+        if root.show-progress && root.progress-done { root.show-progress = false; return true; }
+        false
+    }
+
+    // --- Callbacks ---
+    callback confirm-add-folder(bool, string, int);
+    callback apply-saved-preset(int);
+    callback delete-saved-preset(int);
+    callback save-named-preset(string);
+    callback load-preset();
+    callback save-preset();
+    callback apply-regex-recipe(string, string);
+    callback regex-test-changed(string, string, string);
+    callback clear-manual-override();
+    callback commit-manual-rename(string);
+    callback start-update-download();
+    callback cancel-update-download();
+    callback skip-update-version();
+    callback open-update-github();
+    callback save-settings(SettingsData);
+    callback toggle-context-menu();
+    callback toggle-portable-mode();
+    callback open-config-folder();
+    callback check-for-updates();
+    callback open-undo-folder();
+    callback clear-undo-history();
+    callback tag-browser-category-changed(int);
+    callback copy-tag-from-browser(string);
+    callback csv-import();
+    callback csv-clear();
+    callback csv-options-changed(bool, int);
+    callback csv-apply-overrides();
+    callback csv-export-preview();
+    callback confirm-start-batch(bool);
+    callback select-undo-batch(int);
+    callback toggle-undo-op(int);
+    callback select-all-undo-ops();
+    callback deselect-all-undo-ops();
+    callback execute-undo();
+    callback apply-batch-select(string, int, bool, bool);
+    callback cancel-running-batch();
+    callback quick-undo-last-batch();
+    callback retry-failed-only();
+
+    background: transparent;
+
+    if root.show-add-folder : AddFolderDialog {
+        width: 100%;
+        height: 100%;
+        recursive <=> root.folder-opt-recursive;
+        extensions <=> root.folder-opt-extensions;
+        import-mode <=> root.folder-opt-mode;
+        cancel => { root.show-add-folder = false; }
+        confirm(rec, ext, mode) => {
+            root.show-add-folder = false;
+            root.confirm-add-folder(rec, ext, mode);
+        }
+    }
+
+    if root.show-preset-manager : PresetManagerDialog {
+        width: 100%;
+        height: 100%;
+        presets: root.saved-presets;
+        current-method-count: root.method-count;
+        close => { root.show-preset-manager = false; }
+        apply-saved-preset(i) => {
+            root.show-preset-manager = false;
+            root.apply-saved-preset(i);
+        }
+        delete-saved-preset(i) => { root.delete-saved-preset(i); }
+        save-named-preset(name) => { root.save-named-preset(name); }
+        import-json-preset => {
+            root.show-preset-manager = false;
+            root.load-preset();
+        }
+        export-json-preset => {
+            root.show-preset-manager = false;
+            root.save-preset();
+        }
+    }
+
+    if root.show-regex-helper : RegexHelperDialog {
+        width: 100%;
+        height: 100%;
+        recipes: root.regex-recipes;
+        active-tab <=> root.regex-helper-tab;
+        test-pattern <=> root.regex-test-pattern;
+        test-replace <=> root.regex-test-replace;
+        test-sample <=> root.regex-test-sample;
+        test-result: root.regex-test-result;
+        test-error: root.regex-test-error;
+        test-match-count: root.regex-test-match-count;
+        test-captures: root.regex-test-captures;
+        close => { root.show-regex-helper = false; }
+        apply-recipe(pat, repl) => {
+            root.show-regex-helper = false;
+            root.apply-regex-recipe(pat, repl);
+        }
+        test-inputs-changed(p, r, s) => { root.regex-test-changed(p, r, s); }
+        apply-tested-regex(pat, repl) => {
+            root.show-regex-helper = false;
+            root.apply-regex-recipe(pat, repl);
+        }
+    }
+
+    if root.show-manual-rename : ManualRenameDialog {
+        width: 100%;
+        height: 100%;
+        orig-name: root.inspector-orig;
+        draft-name <=> root.manual-rename-draft;
+        has-override: root.inspector-manual;
+        cancel => { root.show-manual-rename = false; }
+        clear-override => {
+            root.show-manual-rename = false;
+            root.clear-manual-override();
+        }
+        confirm(name) => {
+            root.show-manual-rename = false;
+            root.commit-manual-rename(name);
+        }
+    }
+
+    if root.show-update-dialog : UpdateDialog {
+        width: 100%;
+        height: 100%;
+        current-version: root.update-current-version;
+        new-version: root.update-new-version;
+        size-text: root.update-size-text;
+        release-notes: root.update-notes;
+        downloading: root.update-downloading;
+        progress: root.update-progress;
+        status-text: root.update-status-text;
+        error-text: root.update-error-text;
+        close => { root.show-update-dialog = false; }
+        start-download => { root.start-update-download(); }
+        cancel-download => { root.cancel-update-download(); }
+        skip-version => {
+            root.show-update-dialog = false;
+            root.skip-update-version();
+        }
+        open-github-page => { root.open-update-github(); }
+    }
+
+    if root.show-settings : SettingsDialog {
+        width: 100%;
+        height: 100%;
+        draft <=> root.settings-draft;
+        close => { root.show-settings = false; }
+        save-settings(d) => {
+            root.show-settings = false;
+            root.save-settings(d);
+        }
+        toggle-context-menu => { root.toggle-context-menu(); }
+        toggle-portable-mode => { root.toggle-portable-mode(); }
+        open-config-folder => { root.open-config-folder(); }
+        check-for-updates => { root.check-for-updates(); }
+        open-undo-folder => { root.open-undo-folder(); }
+        clear-undo-history => { root.clear-undo-history(); }
+    }
+
+    if root.show-tag-browser : TagBrowserDialog {
+        width: 100%;
+        height: 100%;
+        tags: root.tag-catalog;
+        active-cat <=> root.tag-browser-cat;
+        close => { root.show-tag-browser = false; }
+        category-changed(c) => { root.tag-browser-category-changed(c); }
+        copy-tag(t) => { root.copy-tag-from-browser(t); }
+    }
+
+    if root.show-csv-dialog : CsvDialog {
+        width: 100%;
+        height: 100%;
+        source-name: root.csv-source-name;
+        row-count: root.csv-row-count;
+        col-count: root.csv-col-count;
+        headers-hint: root.csv-headers-hint;
+        preview-rows: root.csv-preview-rows;
+        has-header <=> root.csv-has-header;
+        match-mode <=> root.csv-match-mode;
+        list-file-count: root.stat-total;
+        close => { root.show-csv-dialog = false; }
+        import-csv => { root.csv-import(); }
+        clear-csv => { root.csv-clear(); }
+        options-changed(hdr, mode) => { root.csv-options-changed(hdr, mode); }
+        apply-as-overrides => { root.csv-apply-overrides(); }
+        export-preview-csv => { root.csv-export-preview(); }
+    }
+
+    if root.show-batch-confirm : BatchConfirmDialog {
+        width: 100%;
+        height: 100%;
+        mode-label: root.confirm-mode-label;
+        change-count: root.confirm-change-count;
+        target-info: root.confirm-target-info;
+        cancel => { root.show-batch-confirm = false; }
+        confirm(skip) => {
+            root.show-batch-confirm = false;
+            root.confirm-start-batch(skip);
+        }
+    }
+
+    if root.show-undo-dialog : UndoBatchDialog {
+        width: 100%;
+        height: 100%;
+        batches: root.undo-batches;
+        selected-batch-idx: root.undo-selected-batch;
+        ops: root.undo-ops;
+        selected-op-count: root.undo-selected-count;
+        close => { root.show-undo-dialog = false; }
+        select-batch(i) => { root.select-undo-batch(i); }
+        toggle-op(i) => { root.toggle-undo-op(i); }
+        select-all-ops => { root.select-all-undo-ops(); }
+        deselect-all-ops => { root.deselect-all-undo-ops(); }
+        execute-undo => { root.execute-undo(); }
+    }
+
+    if root.show-batch-select : BatchSelectDialog {
+        width: 100%;
+        height: 100%;
+        pattern <=> root.batch-select-pattern;
+        match-mode <=> root.batch-select-mode;
+        case-sensitive <=> root.batch-select-case;
+        close => { root.show-batch-select = false; }
+        apply-check(pat, mode, cs, en) => { root.apply-batch-select(pat, mode, cs, en); }
+    }
+
+    if root.show-progress : ProgressOverlay {
+        width: 100%;
+        height: 100%;
+        title: root.progress-title;
+        message: root.progress-message;
+        progress: root.progress-value;
+        done: root.progress-done;
+        can-cancel: root.progress-can-cancel;
+        cancelling: root.progress-cancelling;
+        can-quick-undo: root.progress-can-quick-undo;
+        can-retry-failed: root.progress-can-retry-failed;
+        failures: root.progress-failures;
+        close => { root.show-progress = false; }
+        cancel-batch => { root.cancel-running-batch(); }
+        quick-undo => {
+            root.show-progress = false;
+            root.quick-undo-last-batch();
+        }
+        retry-failed-only => {
+            root.show-progress = false;
+            root.retry-failed-only();
+        }
+    }
+}

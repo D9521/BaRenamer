@@ -7,6 +7,8 @@ use std::path::PathBuf;
 #[cfg(windows)]
 #[expect(unsafe_code, reason = "Windows Win32 clipboard FFI")]
 mod imp {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::DataExchange::{
@@ -21,6 +23,8 @@ mod imp {
     const CF_UNICODETEXT: u32 = 13;
     const CF_HDROP: u32 = 15;
     const MAX_CLIPBOARD_U16: usize = 1_000_000;
+    const MAX_CLIPBOARD_PATHS: usize = 50_000;
+    const MAX_HDROP_PATH_U16: usize = 32_768;
 
     struct ClipboardGuard;
 
@@ -70,7 +74,10 @@ mod imp {
 
     pub fn copy_text(text: &str) -> Result<(), String> {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        let byte_len = wide.len().saturating_mul(size_of::<u16>());
+        let byte_len = wide
+            .len()
+            .checked_mul(size_of::<u16>())
+            .ok_or_else(|| "文字長度超過剪貼簿配置上限".to_string())?;
 
         let _clip = ClipboardGuard::open()?;
         // SAFETY: Clipboard is open and owned by `_clip`.
@@ -102,17 +109,17 @@ mod imp {
     }
 
     pub fn read_paths() -> Vec<PathBuf> {
-        let Ok(_clip) = ClipboardGuard::open() else {
-            return Vec::new();
+        // Release the global Windows clipboard lock BEFORE touching disk (`path.exists()`).
+        let candidates = {
+            let Ok(_clip) = ClipboardGuard::open() else {
+                return Vec::new();
+            };
+            read_hdrop_candidates().unwrap_or_else(read_text_candidates)
         };
-
-        if let Some(paths) = read_hdrop_paths() {
-            return paths;
-        }
-        read_text_paths()
+        candidates.into_iter().filter(|p| p.exists()).collect()
     }
 
-    fn read_hdrop_paths() -> Option<Vec<PathBuf>> {
+    fn read_hdrop_candidates() -> Option<Vec<PathBuf>> {
         // SAFETY: Clipboard is open; `HDROP` handle stays valid until `CloseClipboard`.
         unsafe {
             IsClipboardFormatAvailable(CF_HDROP).ok()?;
@@ -121,66 +128,71 @@ mod imp {
                 return None;
             }
             let hdrop = HDROP(handle.0);
-            let count = DragQueryFileW(hdrop, u32::MAX, None);
-            let mut paths = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                let len = DragQueryFileW(hdrop, i, None);
-                if len == 0 {
-                    continue;
-                }
-                let mut buf = vec![0u16; (len as usize) + 1];
-                let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
-                if let Some(slice) = buf.get(..copied as usize).filter(|s| !s.is_empty()) {
-                    let p = PathBuf::from(String::from_utf16_lossy(slice));
-                    if p.exists() {
-                        paths.push(p);
-                    }
+            let total = usize::try_from(DragQueryFileW(hdrop, u32::MAX, None))
+                .unwrap_or(0)
+                .min(MAX_CLIPBOARD_PATHS);
+            let mut paths = Vec::with_capacity(total.min(4096));
+            for i in 0..total {
+                let Ok(idx) = u32::try_from(i) else {
+                    break;
+                };
+                if let Some(p) = query_hdrop_path(hdrop, idx) {
+                    paths.push(p);
                 }
             }
             Some(paths)
         }
     }
 
-    fn read_text_paths() -> Vec<PathBuf> {
-        let mut paths = Vec::new();
+    unsafe fn query_hdrop_path(hdrop: HDROP, index: u32) -> Option<PathBuf> {
+        // SAFETY: `hdrop` is a valid `HDROP` handle owned by the currently open clipboard.
+        let len = usize::try_from(unsafe { DragQueryFileW(hdrop, index, None) }).ok()?;
+        if len == 0 || len > MAX_HDROP_PATH_U16 {
+            return None;
+        }
+        let mut buf = vec![0u16; len + 1];
+        // SAFETY: `buf` has space for `len + 1` UTF-16 code units including NUL terminator.
+        let copied =
+            usize::try_from(unsafe { DragQueryFileW(hdrop, index, Some(&mut buf)) }).ok()?;
+        let slice = buf.get(..copied).filter(|s| !s.is_empty())?;
+        Some(PathBuf::from(OsString::from_wide(slice)))
+    }
+
+    fn read_text_candidates() -> Vec<PathBuf> {
+        let Some(text) = read_clipboard_unicode_text() else {
+            return Vec::new();
+        };
+        text.lines()
+            .take(MAX_CLIPBOARD_PATHS)
+            .map(|raw| raw.trim().trim_matches('"'))
+            .filter(|cleaned| !cleaned.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    }
+
+    fn read_clipboard_unicode_text() -> Option<String> {
         // SAFETY: Clipboard is open; `GlobalSize` bounds the slice read before scanning for NUL.
-        let text = unsafe {
-            if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
-                return paths;
-            }
-            let Ok(handle) = GetClipboardData(CF_UNICODETEXT) else {
-                return paths;
-            };
+        unsafe {
+            IsClipboardFormatAvailable(CF_UNICODETEXT).ok()?;
+            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
             if handle.is_invalid() {
-                return paths;
+                return None;
             }
             let hglobal = HGLOBAL(handle.0);
             let max_u16 = (GlobalSize(hglobal) / size_of::<u16>()).min(MAX_CLIPBOARD_U16);
             if max_u16 == 0 {
-                return paths;
+                return None;
             }
             let ptr = GlobalLock(hglobal).cast::<u16>();
             if ptr.is_null() {
-                return paths;
+                return None;
             }
             let raw_slice = std::slice::from_raw_parts(ptr, max_u16);
             let nul_pos = raw_slice.iter().position(|&c| c == 0).unwrap_or(max_u16);
             let decoded = String::from_utf16_lossy(raw_slice.get(..nul_pos).unwrap_or(&[]));
             drop(GlobalUnlock(hglobal));
-            decoded
-        };
-
-        for raw_line in text.lines() {
-            let cleaned = raw_line.trim().trim_matches('"');
-            if cleaned.is_empty() {
-                continue;
-            }
-            let p = PathBuf::from(cleaned);
-            if p.exists() {
-                paths.push(p);
-            }
+            Some(decoded)
         }
-        paths
     }
 }
 

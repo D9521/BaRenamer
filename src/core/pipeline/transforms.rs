@@ -1,8 +1,9 @@
 //! Pure string transformation kernels for the compiled renaming pipeline.
 
 use super::{CaseMode, CompiledReplaceMatcher, RenumberMode, ReplaceOccurrence, TrimMode};
-use crate::core::regex_tools::apply_regex_replace;
+use crate::core::regex_tools::{apply_regex_replace, for_each_effective_match};
 use crate::core::tags::push_padded_i64;
+use crate::core::util::push_title_case;
 use regex::Regex;
 
 pub(super) fn apply_replace(
@@ -34,19 +35,7 @@ fn apply_literal_replace(
     out: &mut String,
 ) {
     match occurrence {
-        ReplaceOccurrence::All => {
-            let mut last = 0;
-            for (idx, _) in src.match_indices(needle) {
-                if let Some(prefix) = src.get(last..idx) {
-                    out.push_str(prefix);
-                }
-                out.push_str(replace_with);
-                last = idx + needle.len();
-            }
-            if let Some(tail) = src.get(last..) {
-                out.push_str(tail);
-            }
-        }
+        ReplaceOccurrence::All => replace_all_literal(src, needle, replace_with, out),
         ReplaceOccurrence::First => write_single_span_replace(
             src,
             src.find(needle).map(|i| (i, i + needle.len())),
@@ -62,6 +51,20 @@ fn apply_literal_replace(
     }
 }
 
+fn replace_all_literal(src: &str, needle: &str, replace_with: &str, out: &mut String) {
+    let mut last = 0;
+    for (idx, _) in src.match_indices(needle) {
+        if let Some(prefix) = src.get(last..idx) {
+            out.push_str(prefix);
+        }
+        out.push_str(replace_with);
+        last = idx + needle.len();
+    }
+    if let Some(tail) = src.get(last..) {
+        out.push_str(tail);
+    }
+}
+
 /// Non-regex (Plain case-insensitive or Wildcard): no `$1` expansion, and skips a trailing
 /// zero-length match after a non-empty match so wildcard `*` -> `zip` yields `zip`.
 fn apply_plain_regex_replace(
@@ -72,52 +75,38 @@ fn apply_plain_regex_replace(
     out: &mut String,
 ) {
     match occurrence {
-        ReplaceOccurrence::All => {
-            let mut last_end = 0usize;
-            let mut prev_was_non_empty = false;
-            for m in re.find_iter(src) {
-                if m.start() == m.end() && prev_was_non_empty && m.start() == last_end {
-                    prev_was_non_empty = false;
-                    continue;
-                }
-                if let Some(prefix) = src.get(last_end..m.start()) {
-                    out.push_str(prefix);
-                }
-                out.push_str(replace_with);
-                prev_was_non_empty = m.end() > m.start();
-                last_end = m.end();
-            }
-            if let Some(tail) = src.get(last_end..) {
-                out.push_str(tail);
-            }
-        }
-        ReplaceOccurrence::First => {
-            write_single_span_replace(
-                src,
-                re.find(src).map(|m| (m.start(), m.end())),
-                replace_with,
-                out,
-            );
-        }
+        ReplaceOccurrence::All => replace_all_plain_regex(src, re, replace_with, out),
+        ReplaceOccurrence::First => write_single_span_replace(
+            src,
+            re.find(src).map(|m| (m.start(), m.end())),
+            replace_with,
+            out,
+        ),
         ReplaceOccurrence::Last => {
             write_single_span_replace(src, last_effective_span(re, src), replace_with, out);
         }
     }
 }
 
+fn replace_all_plain_regex(src: &str, re: &Regex, replace_with: &str, out: &mut String) {
+    let mut last_end = 0usize;
+    for_each_effective_match(re, src, |m| {
+        if let Some(prefix) = src.get(last_end..m.start()) {
+            out.push_str(prefix);
+        }
+        out.push_str(replace_with);
+        last_end = m.end();
+    });
+    if let Some(tail) = src.get(last_end..) {
+        out.push_str(tail);
+    }
+}
+
 fn last_effective_span(re: &Regex, src: &str) -> Option<(usize, usize)> {
     let mut last_span = None;
-    let mut last_end = 0usize;
-    let mut prev_was_non_empty = false;
-    for m in re.find_iter(src) {
-        if m.start() == m.end() && prev_was_non_empty && m.start() == last_end {
-            prev_was_non_empty = false;
-            continue;
-        }
-        prev_was_non_empty = m.end() > m.start();
-        last_end = m.end();
+    for_each_effective_match(re, src, |m| {
         last_span = Some((m.start(), m.end()));
-    }
+    });
     last_span
 }
 
@@ -232,24 +221,9 @@ pub(super) fn apply_case(src: &str, mode: CaseMode, out: &mut String) {
                 out.extend(ch.to_uppercase());
             }
         }
-        CaseMode::Title => apply_title_case(src, out),
+        CaseMode::Title => push_title_case(src, out),
         CaseMode::Sentence => apply_sentence_case(src, out),
         CaseMode::Invert => apply_invert_case(src, out),
-    }
-}
-
-fn apply_title_case(src: &str, out: &mut String) {
-    let mut at_word_start = true;
-    for ch in src.chars() {
-        if !ch.is_alphanumeric() {
-            out.push(ch);
-            at_word_start = true;
-        } else if at_word_start {
-            out.extend(ch.to_uppercase());
-            at_word_start = false;
-        } else {
-            out.extend(ch.to_lowercase());
-        }
     }
 }
 

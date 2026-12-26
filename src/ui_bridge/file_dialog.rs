@@ -9,18 +9,39 @@ use std::path::PathBuf;
     reason = "Windows COM IFileOpenDialog/IFileSaveDialog FFI"
 )]
 mod imp {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
         CoInitializeEx, CoTaskMemFree, CoUninitialize,
     };
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
-        FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
-        FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileOpenDialog,
-        IFileSaveDialog, IShellItem, SIGDN_FILESYSPATH,
+        FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+        FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
+        IFileOpenDialog, IFileSaveDialog, IShellItem, SIGDN_FILESYSPATH,
     };
     use windows::core::{HSTRING, PCWSTR};
+
+    const MAX_PICK_FILES: usize = 50_000;
+    static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
+
+    struct DialogReentrancyGuard;
+
+    impl DialogReentrancyGuard {
+        fn try_enter() -> Option<Self> {
+            (!DIALOG_OPEN.swap(true, Ordering::AcqRel)).then_some(Self)
+        }
+    }
+
+    impl Drop for DialogReentrancyGuard {
+        fn drop(&mut self) {
+            DIALOG_OPEN.store(false, Ordering::Release);
+        }
+    }
 
     struct ComGuard(bool);
 
@@ -42,33 +63,74 @@ mod imp {
         }
     }
 
+    fn active_owner_hwnd() -> Option<HWND> {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetActiveWindow() -> *mut core::ffi::c_void;
+        }
+        // SAFETY: `GetActiveWindow` takes no arguments and returns null or the current thread's active HWND.
+        let raw = unsafe { GetActiveWindow() };
+        (!raw.is_null()).then_some(HWND(raw))
+    }
+
     fn shell_item_to_path(item: &IShellItem) -> Option<PathBuf> {
         // SAFETY: `GetDisplayName` allocates a CoTaskMem UTF-16 string freed immediately below.
         let pwstr = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH).ok()? };
-        let path_str = unsafe { pwstr.to_string().ok() };
+        let path = (!pwstr.is_null()).then(|| {
+            // SAFETY: `pwstr` is a valid NUL-terminated UTF-16 string allocated by `GetDisplayName`.
+            let wide = unsafe { pwstr.as_wide() };
+            PathBuf::from(OsString::from_wide(wide))
+        });
         unsafe { CoTaskMemFree(Some(pwstr.0.cast())) };
-        path_str.map(PathBuf::from)
+        path.filter(|p| !p.as_os_str().is_empty())
     }
 
-    pub fn pick_files(title: &str) -> Option<Vec<PathBuf>> {
-        let _com = ComGuard::init();
+    fn open_configured_dialog(
+        title: &str,
+        extra_opts: FILEOPENDIALOGOPTIONS,
+        filter: Option<(&str, &str)>,
+    ) -> Option<(DialogReentrancyGuard, ComGuard, IFileOpenDialog)> {
+        let guard = DialogReentrancyGuard::try_enter()?;
+        let com = ComGuard::init();
         // SAFETY: Standard COM instantiation of the Windows Shell `FileOpenDialog`.
         let dialog: IFileOpenDialog =
             unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()? };
         let title_h = HSTRING::from(title);
+        let owner = active_owner_hwnd();
         unsafe {
             drop(dialog.SetTitle(PCWSTR(title_h.as_ptr())));
-            if let Ok(opts) = dialog.GetOptions() {
-                drop(dialog.SetOptions(
-                    opts | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST,
-                ));
+            if let Some((label, pattern)) = filter {
+                let filter_name = HSTRING::from(label);
+                let filter_spec = HSTRING::from(pattern);
+                let specs = [COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(filter_name.as_ptr()),
+                    pszSpec: PCWSTR(filter_spec.as_ptr()),
+                }];
+                drop(dialog.SetFileTypes(&specs));
             }
-            dialog.Show(None).ok()?;
+            if let Ok(opts) = dialog.GetOptions() {
+                drop(dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | extra_opts));
+            }
+            dialog.Show(owner).ok()?;
+        }
+        Some((guard, com, dialog))
+    }
+
+    pub fn pick_files(title: &str) -> Option<Vec<PathBuf>> {
+        let (_guard, _com, dialog) =
+            open_configured_dialog(title, FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST, None)?;
+        // SAFETY: `dialog` has completed `Show` successfully; results stay valid during enumeration.
+        unsafe {
             let results = dialog.GetResults().ok()?;
-            let count = results.GetCount().ok()?;
-            let mut out = Vec::with_capacity(count as usize);
-            for i in 0..count {
-                if let Ok(item) = results.GetItemAt(i)
+            let total = usize::try_from(results.GetCount().ok()?)
+                .unwrap_or(0)
+                .min(MAX_PICK_FILES);
+            let mut out = Vec::with_capacity(total.min(4096));
+            for i in 0..total {
+                let Ok(idx) = u32::try_from(i) else {
+                    break;
+                };
+                if let Ok(item) = results.GetItemAt(idx)
                     && let Some(p) = shell_item_to_path(&item)
                 {
                     out.push(p);
@@ -79,24 +141,10 @@ mod imp {
     }
 
     pub fn pick_folder(title: &str) -> Option<PathBuf> {
-        let _com = ComGuard::init();
-        // SAFETY: Standard COM instantiation of `FileOpenDialog` in folder-picker mode.
-        let dialog: IFileOpenDialog =
-            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()? };
-        let title_h = HSTRING::from(title);
-        unsafe {
-            drop(dialog.SetTitle(PCWSTR(title_h.as_ptr())));
-            if let Ok(opts) = dialog.GetOptions() {
-                drop(
-                    dialog.SetOptions(
-                        opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST,
-                    ),
-                );
-            }
-            dialog.Show(None).ok()?;
-            let item = dialog.GetResult().ok()?;
-            shell_item_to_path(&item)
-        }
+        let (_guard, _com, dialog) =
+            open_configured_dialog(title, FOS_PICKFOLDERS | FOS_PATHMUSTEXIST, None)?;
+        // SAFETY: `dialog` has completed `Show` successfully.
+        unsafe { shell_item_to_path(&dialog.GetResult().ok()?) }
     }
 
     pub fn pick_filtered_file(
@@ -104,27 +152,13 @@ mod imp {
         filter_label: &str,
         filter_pattern: &str,
     ) -> Option<PathBuf> {
-        let _com = ComGuard::init();
-        // SAFETY: Standard COM instantiation of `FileOpenDialog` with caller-supplied file filter.
-        let dialog: IFileOpenDialog =
-            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()? };
-        let title_h = HSTRING::from(title);
-        let filter_name = HSTRING::from(filter_label);
-        let filter_spec = HSTRING::from(filter_pattern);
-        let filters = [COMDLG_FILTERSPEC {
-            pszName: PCWSTR(filter_name.as_ptr()),
-            pszSpec: PCWSTR(filter_spec.as_ptr()),
-        }];
-        unsafe {
-            drop(dialog.SetTitle(PCWSTR(title_h.as_ptr())));
-            drop(dialog.SetFileTypes(&filters));
-            if let Ok(opts) = dialog.GetOptions() {
-                drop(dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST));
-            }
-            dialog.Show(None).ok()?;
-            let item = dialog.GetResult().ok()?;
-            shell_item_to_path(&item)
-        }
+        let (_guard, _com, dialog) = open_configured_dialog(
+            title,
+            FOS_FILEMUSTEXIST,
+            Some((filter_label, filter_pattern)),
+        )?;
+        // SAFETY: `dialog` has completed `Show` successfully.
+        unsafe { shell_item_to_path(&dialog.GetResult().ok()?) }
     }
 
     pub fn save_filtered_file(
@@ -134,6 +168,7 @@ mod imp {
         filter_label: &str,
         filter_pattern: &str,
     ) -> Option<PathBuf> {
+        let _guard = DialogReentrancyGuard::try_enter()?;
         let _com = ComGuard::init();
         // SAFETY: Standard COM instantiation of `FileSaveDialog` with caller-supplied file filter.
         let dialog: IFileSaveDialog =
@@ -147,6 +182,7 @@ mod imp {
             pszName: PCWSTR(filter_name.as_ptr()),
             pszSpec: PCWSTR(filter_spec.as_ptr()),
         }];
+        let owner = active_owner_hwnd();
         unsafe {
             drop(dialog.SetTitle(PCWSTR(title_h.as_ptr())));
             drop(dialog.SetFileTypes(&filters));
@@ -155,7 +191,7 @@ mod imp {
             if let Ok(opts) = dialog.GetOptions() {
                 drop(dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT));
             }
-            dialog.Show(None).ok()?;
+            dialog.Show(owner).ok()?;
             let item = dialog.GetResult().ok()?;
             shell_item_to_path(&item)
         }

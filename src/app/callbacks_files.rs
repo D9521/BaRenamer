@@ -1,14 +1,13 @@
 //! Slint callbacks for file/folder import, batch mode, preview table filtering/sorting,
-//! row selection, clipboard paste/copy, and per-row manual overrides.
+//! row selection, and bulk ordering.
 
 use crate::AppWindow;
-use crate::app::open_in_explorer;
+use crate::app::callbacks_rows::wire_row_and_clipboard_callbacks;
 use crate::app::state::AppState;
+use crate::ui_bridge::file_dialog;
 use crate::ui_bridge::table_model::{
-    apply_stats_to_window, sort_column_from_id, status_filter_from_id, sync_inspector_to_window,
+    TableStore, sort_column_from_id, status_filter_from_id, sync_inspector_to_window,
 };
-use crate::ui_bridge::worker::WorkerCommand;
-use crate::ui_bridge::{clipboard, file_dialog};
 use barenamer::core::model::{BatchMode, ConflictPolicy, SortDirection};
 use barenamer::core::scanner::ScanOptions;
 use slint::{ComponentHandle, SharedString};
@@ -24,8 +23,7 @@ pub fn wire_file_and_table_callbacks(app: &AppWindow, state: &Rc<RefCell<AppStat
     wire_sort_callback(app, state);
     wire_selection_callbacks(app, state);
     wire_bulk_toggle_callbacks(app, state);
-    wire_row_mutation_callbacks(app, state);
-    wire_inspector_and_clipboard_callbacks(app, state);
+    wire_row_and_clipboard_callbacks(app, state);
 }
 
 fn wire_import_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -57,10 +55,15 @@ fn wire_import_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.on_confirm_add_folder(move |recursive, ext_raw, import_mode| {
         {
             let mut s = st.borrow_mut();
-            s.config.last_folder_recursive = recursive;
-            s.config.last_folder_extensions = ext_raw.to_string();
-            s.config.last_folder_import_mode = import_mode;
-            s.persist_config();
+            let changed = s.config.last_folder_recursive != recursive
+                || s.config.last_folder_extensions != ext_raw.as_str()
+                || s.config.last_folder_import_mode != import_mode;
+            if changed {
+                s.config.last_folder_recursive = recursive;
+                s.config.last_folder_extensions = ext_raw.to_string();
+                s.config.last_folder_import_mode = import_mode;
+                s.persist_config();
+            }
         }
         let Some(folder) = file_dialog::pick_folder("選擇要加入的資料夾") else {
             return;
@@ -86,22 +89,20 @@ fn wire_clear_and_layout_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>
     let st = Rc::clone(state);
     app.on_splitter_committed(move |px| {
         let mut s = st.borrow_mut();
-        s.config.left_panel_width = px.clamp(260.0, 580.0);
-        s.persist_config();
+        let clamped = px.clamp(260.0, 580.0);
+        if (s.config.left_panel_width - clamped).abs() >= 0.5 {
+            s.config.left_panel_width = clamped;
+            s.persist_config();
+        }
     });
 
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_clear_list(move || {
         let mut s = st.borrow_mut();
-        s.store.borrow_mut().clear_and_shrink();
-        s.table_model.notify_reset();
-        s.worker.send(WorkerCommand::ClearCache);
-        s.next_file_id = 1;
-        if let Some(w) = weak.upgrade() {
-            s.sync_ext_chips_to_ui(&w);
-            apply_stats_to_window(&w, 0, 0, 0, 0, 0.0, !s.methods.is_empty());
-            sync_inspector_to_window(&w, &s.store.borrow());
+        let win = weak.upgrade();
+        s.clear_file_list_and_reset(win.as_ref());
+        if let Some(w) = win {
             s.show_toast(&w, "已清空列表並釋放記憶體");
         }
     });
@@ -194,23 +195,8 @@ fn wire_sort_callback(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_sort_clicked(move |col_id| {
-        let col = sort_column_from_id(col_id);
         let s = st.borrow();
-        let (asc, reordered_entries) = {
-            let mut store = s.store.borrow_mut();
-            if store.sort_col == col {
-                store.sort_dir = match store.sort_dir {
-                    SortDirection::Asc => SortDirection::Desc,
-                    SortDirection::Desc => SortDirection::Asc,
-                };
-            } else {
-                store.sort_col = col;
-                store.sort_dir = SortDirection::Asc;
-            }
-            let reordered = store.apply_sort_to_entries();
-            store.rebuild_view_indices();
-            (store.sort_dir == SortDirection::Asc, reordered)
-        };
+        let (asc, reordered_entries) = toggle_sort_column(&s, col_id);
         s.table_model.notify_reset();
         if let Some(w) = weak.upgrade() {
             w.set_sort_col(col_id);
@@ -221,6 +207,23 @@ fn wire_sort_callback(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
             s.trigger_preview();
         }
     });
+}
+
+fn toggle_sort_column(s: &AppState, col_id: i32) -> (bool, bool) {
+    let col = sort_column_from_id(col_id);
+    let mut store = s.store.borrow_mut();
+    if store.sort_col == col {
+        store.sort_dir = match store.sort_dir {
+            SortDirection::Asc => SortDirection::Desc,
+            SortDirection::Desc => SortDirection::Asc,
+        };
+    } else {
+        store.sort_col = col;
+        store.sort_dir = SortDirection::Asc;
+    }
+    let reordered = store.apply_sort_to_entries();
+    store.rebuild_view_indices();
+    (store.sort_dir == SortDirection::Asc, reordered)
 }
 
 fn wire_selection_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -263,12 +266,16 @@ fn wire_selection_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
         let s = st.borrow();
         let toggled_vis = {
             let mut store = s.store.borrow_mut();
-            store.selected_visual_row().and_then(|vis| {
+            let vis = store.selected_visual_row().and_then(|vis| {
                 let entry_idx = *store.visible_indices.get(vis)? as usize;
                 let entry = store.entries.get_mut(entry_idx)?;
                 entry.set_enabled(!entry.is_enabled());
                 Some(vis)
-            })
+            });
+            if vis.is_some() {
+                store.invalidate_snapshot();
+            }
+            vis
         };
         if let Some(vis) = toggled_vis {
             s.table_model.notify_row_changed(vis);
@@ -290,6 +297,7 @@ fn wire_bulk_toggle_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 && let Some(entry) = store.entries.get_mut(entry_idx as usize)
             {
                 entry.set_enabled(!entry.is_enabled());
+                store.invalidate_snapshot();
             }
         }
         s.table_model.notify_row_changed(row);
@@ -312,22 +320,15 @@ fn wire_batch_select_and_order_callbacks(app: &AppWindow, state: &Rc<RefCell<App
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_apply_batch_select(move |pattern, mode, case_sensitive, enable| {
-        let Some(w) = weak.upgrade() else { return };
-        let s = st.borrow();
-        let res = s.store.borrow_mut().batch_check_pattern(
-            pattern.as_str(),
-            mode,
-            case_sensitive,
-            enable,
-        );
-        match res {
-            Ok(matched) => {
-                s.table_model.notify_reset();
-                s.trigger_preview();
-                let verb = if enable { "勾選" } else { "取消勾選" };
-                s.show_toast(&w, format!("已依條件{verb} {matched} 個符合項目"));
-            }
-            Err(err) => s.show_toast(&w, format!("條件語法錯誤：{err}")),
+        if let Some(w) = weak.upgrade() {
+            handle_batch_select(
+                &st.borrow(),
+                &w,
+                pattern.as_str(),
+                mode,
+                case_sensitive,
+                enable,
+            );
         }
     });
 
@@ -336,13 +337,7 @@ fn wire_batch_select_and_order_callbacks(app: &AppWindow, state: &Rc<RefCell<App
     app.on_reverse_list_order(move || {
         let s = st.borrow();
         s.store.borrow_mut().reverse_entries();
-        s.table_model.notify_reset();
-        if let Some(w) = weak.upgrade() {
-            w.set_sort_col(0);
-            sync_inspector_to_window(&w, &s.store.borrow());
-            s.show_toast(&w, "已反轉列表順序（流水號將依新順序重算）");
-        }
-        s.trigger_preview();
+        finish_list_reorder(&s, &weak, "已反轉列表順序（流水號將依新順序重算）");
     });
 
     let st = Rc::clone(state);
@@ -350,223 +345,58 @@ fn wire_batch_select_and_order_callbacks(app: &AppWindow, state: &Rc<RefCell<App
     app.on_shuffle_list_order(move || {
         let s = st.borrow();
         s.store.borrow_mut().shuffle_entries();
-        s.table_model.notify_reset();
-        if let Some(w) = weak.upgrade() {
-            w.set_sort_col(0);
-            sync_inspector_to_window(&w, &s.store.borrow());
-            s.show_toast(&w, "已隨機打亂列表順序（流水號將依新順序重算）");
-        }
-        s.trigger_preview();
+        finish_list_reorder(&s, &weak, "已隨機打亂列表順序（流水號將依新順序重算）");
     });
 }
 
-fn update_visible_enabled(s: &AppState, next_state: impl Fn(bool) -> bool) {
+fn handle_batch_select(
+    s: &AppState,
+    w: &AppWindow,
+    pattern: &str,
+    mode: i32,
+    case_sensitive: bool,
+    enable: bool,
+) {
+    match s
+        .store
+        .borrow_mut()
+        .batch_check_pattern(pattern, mode, case_sensitive, enable)
     {
-        let mut store = s.store.borrow_mut();
-        let indices = store.visible_indices.clone();
-        for idx in indices {
-            if let Some(entry) = store.entries.get_mut(idx as usize) {
-                entry.set_enabled(next_state(entry.is_enabled()));
-            }
+        Ok(matched) => {
+            s.table_model.notify_reset();
+            s.trigger_preview();
+            let verb = if enable { "勾選" } else { "取消勾選" };
+            s.show_toast(w, format!("已依條件{verb} {matched} 個符合項目"));
         }
-    }
-    s.table_model.notify_reset();
-    s.trigger_preview();
-}
-
-fn wire_row_mutation_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_remove_selected_row(move || {
-        let s = st.borrow();
-        if !s.store.borrow_mut().remove_selected() {
-            return;
-        }
-        s.table_model.notify_reset();
-        if let Some(w) = weak.upgrade() {
-            s.sync_ext_chips_to_ui(&w);
-            sync_inspector_to_window(&w, &s.store.borrow());
-        }
-        s.trigger_preview();
-    });
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_remove_unchanged_rows(move || {
-        let s = st.borrow();
-        let removed = s.store.borrow_mut().remove_unchanged();
-        if removed == 0 {
-            return;
-        }
-        s.table_model.notify_reset();
-        if let Some(w) = weak.upgrade() {
-            s.sync_ext_chips_to_ui(&w);
-            sync_inspector_to_window(&w, &s.store.borrow());
-            s.show_toast(&w, format!("已移除 {removed} 個無變更項目"));
-        }
-        s.trigger_preview();
-    });
-
-    wire_move_selected_callback(app, state, -1);
-    wire_move_selected_callback(app, state, 1);
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_keep_only_selected_ext(move || apply_extension_filter(&st.borrow(), &weak, true));
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_exclude_selected_ext(move || apply_extension_filter(&st.borrow(), &weak, false));
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_refresh_disk(move || {
-        let s = st.borrow();
-        let (updated, removed) = s.store.borrow_mut().refresh_from_disk();
-        s.table_model.notify_reset();
-        if let Some(w) = weak.upgrade() {
-            s.sync_ext_chips_to_ui(&w);
-            sync_inspector_to_window(&w, &s.store.borrow());
-            let msg = if removed > 0 {
-                format!("已刷新 {updated} 個項目，並移除 {removed} 個磁碟上已不存在的項目")
-            } else {
-                format!("已刷新 {updated} 個項目的磁碟狀態")
-            };
-            s.show_toast(&w, msg);
-        }
-        s.trigger_preview();
-    });
-}
-
-fn wire_move_selected_callback(app: &AppWindow, state: &Rc<RefCell<AppState>>, delta: isize) {
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    let handler = move || {
-        let s = st.borrow();
-        if !s.store.borrow_mut().move_selected(delta) {
-            return;
-        }
-        s.table_model.notify_reset();
-        if let Some(w) = weak.upgrade() {
-            w.set_sort_col(0);
-            sync_inspector_to_window(&w, &s.store.borrow());
-        }
-        s.trigger_preview();
-    };
-    if delta < 0 {
-        app.on_move_selected_up(handler);
-    } else {
-        app.on_move_selected_down(handler);
+        Err(err) => s.show_toast(w, format!("條件語法錯誤：{err}")),
     }
 }
 
-fn apply_extension_filter(s: &AppState, weak: &slint::Weak<AppWindow>, keep_only: bool) {
-    let ext_opt = s.store.borrow().selected_extension();
-    let Some(ext) = ext_opt else {
-        if let Some(w) = weak.upgrade() {
-            s.show_toast(&w, "此項目沒有副檔名");
-        }
-        return;
-    };
-    let removed = if keep_only {
-        s.store.borrow_mut().keep_only_extension(&ext)
-    } else {
-        s.store.borrow_mut().exclude_extension(&ext)
-    };
+fn finish_list_reorder(s: &AppState, weak: &slint::Weak<AppWindow>, msg: &str) {
     s.table_model.notify_reset();
     if let Some(w) = weak.upgrade() {
-        s.sync_ext_chips_to_ui(&w);
+        w.set_sort_col(0);
         sync_inspector_to_window(&w, &s.store.borrow());
-        let msg = if keep_only {
-            format!("已僅保留 .{ext}（移除其他 {removed} 項）")
-        } else {
-            format!("已排除所有 .{ext}（共 {removed} 項）")
-        };
         s.show_toast(&w, msg);
     }
     s.trigger_preview();
 }
 
-fn wire_inspector_and_clipboard_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let st = Rc::clone(state);
-    app.on_reveal_selected_in_explorer(move || {
-        if let Some(p) = st.borrow().store.borrow().selected_full_path() {
-            open_in_explorer(&p, true);
-        }
-    });
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_paste_from_clipboard(move || {
-        let paths = clipboard::read_paths();
-        let s = st.borrow();
-        if paths.is_empty() {
-            if let Some(w) = weak.upgrade() {
-                s.show_toast(&w, "剪貼簿中沒有可匯入的檔案或路徑");
-            }
-            return;
-        }
-        s.scan_paths_incremental_async(paths, s.default_drop_scan_options());
-    });
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_open_manual_rename(move || {
-        let Some(w) = weak.upgrade() else { return };
-        if let Some((_, new_name, _, _)) = st.borrow().store.borrow().selected_inspector_details() {
-            w.set_manual_rename_draft(SharedString::from(new_name));
-            w.set_show_manual_rename(true);
-        }
-    });
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_commit_manual_rename(move |new_name| {
-        let s = st.borrow();
-        if s.store
-            .borrow_mut()
-            .set_selected_manual_override(Some(new_name.as_str()))
-        {
-            s.trigger_preview();
-            if let Some(w) = weak.upgrade() {
-                s.show_toast(&w, "已套用此列手動微調檔名");
+fn update_visible_enabled(s: &AppState, next_state: impl Fn(bool) -> bool) {
+    {
+        let mut store = s.store.borrow_mut();
+        let TableStore {
+            entries,
+            visible_indices,
+            ..
+        } = &mut *store;
+        for &idx in visible_indices.iter() {
+            if let Some(entry) = entries.get_mut(idx as usize) {
+                entry.set_enabled(next_state(entry.is_enabled()));
             }
         }
-    });
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_clear_manual_override(move || {
-        let s = st.borrow();
-        if s.store.borrow_mut().set_selected_manual_override(None) {
-            s.trigger_preview();
-            if let Some(w) = weak.upgrade() {
-                s.show_toast(&w, "已恢復此列使用規則計算");
-            }
-        }
-    });
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_copy_selected_orig(move || copy_selected_field(&st.borrow(), &weak, true));
-
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_copy_selected_new(move || copy_selected_field(&st.borrow(), &weak, false));
-}
-
-fn copy_selected_field(s: &AppState, weak: &slint::Weak<AppWindow>, copy_orig: bool) {
-    let Some((orig, new_name, _, _)) = s.store.borrow().selected_inspector_details() else {
-        return;
-    };
-    let Some(w) = weak.upgrade() else { return };
-    let (label, text) = if copy_orig {
-        ("原檔名", orig)
-    } else {
-        ("新檔名", new_name)
-    };
-    match clipboard::copy_text(&text) {
-        Ok(()) => s.show_toast(&w, format!("已複製{label}：{text}")),
-        Err(e) => s.show_toast(&w, e),
+        store.invalidate_snapshot();
     }
+    s.table_model.notify_reset();
+    s.trigger_preview();
 }

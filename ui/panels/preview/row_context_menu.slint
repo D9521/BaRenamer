@@ -1,0 +1,73 @@
+// Right-click row action menu overlay for the preview table.
+
+import { BaTokens } from "../../tokens.slint";
+import { BaFlatButton } from "../../components.slint";
+
+export component RowContextMenu inherits Rectangle {
+    in property <string> orig-name: "";
+    in property <bool> is-manual: false;
+
+    callback dismiss();
+    callback open-manual-rename();
+    callback clear-manual-override();
+    callback copy-selected-orig();
+    callback copy-selected-new();
+    callback keep-only-selected-ext();
+    callback exclude-selected-ext();
+    callback reveal-selected-in-explorer();
+    callback remove-selected-row();
+
+    width: 100%;
+    height: 100%;
+    background: #00000018;
+
+    TouchArea {
+        clicked => { root.dismiss(); }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding: 16px;
+
+        HorizontalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 236px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: BaTokens.navy;
+                background: BaTokens.paper-bg;
+                clip: true;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 4px;
+
+                    Text {
+                        text: root.orig-name;
+                        font-family: BaTokens.font-mono;
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: BaTokens.navy;
+                        overflow: elide;
+                    }
+                    Rectangle { height: 1px; background: BaTokens.line; }
+
+                    BaFlatButton { height: 28px; font-size: 11.5px; variant: 1; text: "手動微調此列新檔名…"; clicked => { root.dismiss(); root.open-manual-rename(); } }
+                    if root.is-manual : BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "恢復使用規則計算"; clicked => { root.dismiss(); root.clear-manual-override(); } }
+                    BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "複製原檔名"; clicked => { root.dismiss(); root.copy-selected-orig(); } }
+                    BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "複製新檔名"; clicked => { root.dismiss(); root.copy-selected-new(); } }
+                    Rectangle { height: 1px; background: #EAF0F4; }
+                    BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "僅保留同副檔名檔案"; clicked => { root.dismiss(); root.keep-only-selected-ext(); } }
+                    BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "排除所有同副檔名檔案"; clicked => { root.dismiss(); root.exclude-selected-ext(); } }
+                    Rectangle { height: 1px; background: #EAF0F4; }
+                    BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "在檔案總管開啟位置"; clicked => { root.dismiss(); root.reveal-selected-in-explorer(); } }
+                    BaFlatButton { height: 28px; font-size: 11.5px; variant: 0; text: "從清單移除此項目"; clicked => { root.dismiss(); root.remove-selected-row(); } }
+                }
+            }
+        }
+    }
+}

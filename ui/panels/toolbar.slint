@@ -1,7 +1,8 @@
-// Compact, crisp top command bar with fixed row heights (never steals vertical space!).
+// Compact, crisp top command bar with fixed row heights, explicit vertical centering,
+// and symmetric breathing room engineered to fit cleanly at >= 960px.
 
 import { BaTokens } from "../tokens.slint";
-import { BaFlatButton, BaInput, BaSegment3, BaSkewButton } from "../components.slint";
+import { BaFlatButton, BaInput, BaSegmentBar, BaSkewButton } from "../components.slint";
 
 export component TopToolbar inherits Rectangle {
     in property <int> batch-mode: 0;       // 0=Rename, 1=Copy, 2=Move
@@ -32,218 +33,239 @@ export component TopToolbar inherits Rectangle {
     background: BaTokens.paper-bg;
 
     VerticalLayout {
-        // --- Row 1: Fixed 48px Brand Title + Actions + Fixed-Width Skewed Start Batch ---
+        // --- Row 1: Fixed 50px Brand Title + Actions + Fixed-Width Skewed Start Batch ---
         Rectangle {
-            height: 48px;
+            height: 50px;
             background: BaTokens.paper-bg;
 
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 9px;
-                padding-bottom: 9px;
-                spacing: 6px;
+            VerticalLayout {
+                alignment: center;
 
-                // BA Brand Title with signature #FFEE00 underline
-                Rectangle {
-                    width: 96px;
-                    horizontal-stretch: 0;
-                    Text {
-                        y: 1px;
-                        text: "BaRenamer";
-                        font-family: BaTokens.font-ui;
-                        font-size: 16px;
-                        font-weight: 800;
-                        color: BaTokens.navy;
-                    }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 5px;
+
+                    // BA Brand Title with signature #FFEE00 underline
                     Rectangle {
-                        y: 25px;
-                        height: 3px;
-                        width: 82px;
-                        background: BaTokens.yellow-line;
+                        width: 90px;
+                        height: 30px;
+                        horizontal-stretch: 0;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "BaRenamer";
+                                font-family: BaTokens.font-ui;
+                                font-size: 16px;
+                                font-weight: 800;
+                                color: BaTokens.navy;
+                            }
+                            Rectangle {
+                                height: 3px;
+                                width: 82px;
+                                background: BaTokens.yellow-line;
+                            }
+                        }
                     }
-                }
 
-                Rectangle { width: 1px; horizontal-stretch: 0; background: BaTokens.line; }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 1px; height: 20px; background: BaTokens.line; }
+                    }
 
-                BaFlatButton {
-                    text: "+ 檔案";
-                    variant: 1;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.add-files(); }
-                }
-                BaFlatButton {
-                    text: "+ 資料夾";
-                    variant: 1;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.open-add-folder(); }
-                }
-                BaFlatButton {
-                    text: "清空";
-                    variant: 0;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.clear-list(); }
-                }
+                    BaFlatButton {
+                        text: "+ 檔案";
+                        variant: 1;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.add-files(); }
+                    }
+                    BaFlatButton {
+                        text: "+ 資料夾";
+                        variant: 1;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.open-add-folder(); }
+                    }
+                    BaFlatButton {
+                        text: "清空";
+                        variant: 0;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.clear-list(); }
+                    }
 
-                Rectangle { width: 1px; horizontal-stretch: 0; background: BaTokens.line; }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 1px; height: 20px; background: BaTokens.line; }
+                    }
 
-                BaFlatButton {
-                    text: "預設方案";
-                    variant: 0;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.open-preset-manager(); }
-                }
-                BaFlatButton {
-                    text: root.csv-row-count > 0 ? ("CSV (" + root.csv-row-count + ")") : "CSV";
-                    variant: root.csv-row-count > 0 ? 2 : 0;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.open-csv-dialog(); }
-                }
-                BaFlatButton {
-                    text: "標籤";
-                    variant: 0;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.open-tag-browser(); }
-                }
+                    BaFlatButton {
+                        text: "預設方案";
+                        variant: 0;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.open-preset-manager(); }
+                    }
+                    BaFlatButton {
+                        text: root.csv-row-count > 0 ? ("CSV (" + root.csv-row-count + ")") : "CSV";
+                        variant: root.csv-row-count > 0 ? 2 : 0;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.open-csv-dialog(); }
+                    }
+                    BaFlatButton {
+                        text: "標籤";
+                        variant: 0;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.open-tag-browser(); }
+                    }
 
-                Rectangle { width: 1px; horizontal-stretch: 0; background: BaTokens.line; }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 1px; height: 20px; background: BaTokens.line; }
+                    }
 
-                BaFlatButton {
-                    text: root.undo-count > 0 ? ("批次撤銷 (" + root.undo-count + ")") : "批次撤銷";
-                    variant: 0;
-                    height: 30px;
-                    font-size: 12px;
-                    pad-x: 8px;
-                    enabled: !root.is-busy;
-                    clicked => { root.open-undo-dialog(); }
-                }
-                BaFlatButton {
-                    text: "設定";
-                    variant: 1;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.open-settings(); }
-                }
-                if root.available-update-tag != "" : BaFlatButton {
-                    text: "更新 " + root.available-update-tag;
-                    variant: 2;
-                    height: 30px;
-                    font-size: 12px;
-                    enabled: !root.is-busy;
-                    clicked => { root.open-update-dialog(); }
-                }
+                    BaFlatButton {
+                        text: root.undo-count > 0 ? ("批次撤銷 (" + root.undo-count + ")") : "批次撤銷";
+                        variant: 0;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.open-undo-dialog(); }
+                    }
+                    BaFlatButton {
+                        text: "設定";
+                        variant: 1;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.open-settings(); }
+                    }
+                    if root.available-update-tag != "" : BaFlatButton {
+                        text: "更新 " + root.available-update-tag;
+                        variant: 2;
+                        height: 30px;
+                        font-size: 12px;
+                        pad-x: 7px;
+                        enabled: !root.is-busy;
+                        clicked => { root.open-update-dialog(); }
+                    }
 
-                Rectangle { horizontal-stretch: 1; background: transparent; }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
 
-                BaSkewButton {
-                    text: root.is-busy ? "執行中…" : "開始批處理";
-                    show-play: !root.is-busy;
-                    variant: 0;
-                    width: 128px;
-                    height: 30px;
-                    enabled: root.can-start && !root.is-busy;
-                    clicked => { root.start-batch(); }
+                    BaSkewButton {
+                        text: root.is-busy ? "執行中…" : "開始批處理";
+                        show-play: !root.is-busy;
+                        variant: 0;
+                        width: 124px;
+                        height: 30px;
+                        enabled: root.can-start && !root.is-busy;
+                        clicked => { root.start-batch(); }
+                    }
                 }
             }
         }
 
         Rectangle { height: 1px; background: BaTokens.line; }
 
-        // --- Row 2: Fixed 40px Batch Mode, Target Directory, Right-Aligned Conflict Policy ---
+        // --- Row 2: Fixed 48px Batch Mode, Target Directory, Right-Aligned Conflict Policy ---
         Rectangle {
-            height: 40px;
+            height: 48px;
             background: BaTokens.zebra-bg;
 
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-                spacing: 8px;
+            VerticalLayout {
+                alignment: center;
 
-                Text {
-                    text: "模式：";
-                    font-family: BaTokens.font-ui;
-                    font-size: BaTokens.font-small;
-                    font-weight: 700;
-                    color: BaTokens.muted;
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
-                }
-                BaSegment3 {
-                    width: 196px;
-                    horizontal-stretch: 0;
-                    opt0: "重新命名";
-                    opt1: "複製";
-                    opt2: "移動";
-                    selected: root.batch-mode;
-                    changed(v) => { root.batch-mode-changed(v); }
-                }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
 
-                if root.batch-mode != 0 : Text {
-                    text: "目標目錄：";
-                    font-family: BaTokens.font-ui;
-                    font-size: BaTokens.font-small;
-                    font-weight: 700;
-                    color: BaTokens.muted;
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
-                }
-                if root.batch-mode != 0 : BaInput {
-                    horizontal-stretch: 1;
-                    text <=> root.target-dir;
-                    placeholder: "目標資料夾（支援動態歸檔標籤，如 D:\\Photos\\<Img Year>）…";
-                    mono: true;
-                    edited(t) => { root.target-dir-edited(t); }
-                }
-                if root.batch-mode != 0 : BaFlatButton {
-                    text: "標籤";
-                    variant: 0;
-                    height: 28px;
-                    clicked => { root.open-tag-browser(); }
-                }
-                if root.batch-mode != 0 : BaFlatButton {
-                    text: "瀏覽…";
-                    variant: 1;
-                    height: 28px;
-                    clicked => { root.browse-target-dir(); }
-                }
+                    Text {
+                        text: "模式：";
+                        font-family: BaTokens.font-ui;
+                        font-size: BaTokens.font-small;
+                        font-weight: 700;
+                        color: BaTokens.muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    BaSegmentBar {
+                        width: 190px;
+                        horizontal-stretch: 0;
+                        options: ["重新命名", "複製", "移動"];
+                        selected: root.batch-mode;
+                        changed(v) => { root.batch-mode-changed(v); }
+                    }
 
-                if root.batch-mode == 0 : Rectangle {
-                    horizontal-stretch: 1;
-                    background: transparent;
-                }
+                    if root.batch-mode != 0 : Text {
+                        text: "目標目錄：";
+                        font-family: BaTokens.font-ui;
+                        font-size: BaTokens.font-small;
+                        font-weight: 700;
+                        color: BaTokens.muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    if root.batch-mode != 0 : BaInput {
+                        horizontal-stretch: 1;
+                        min-width: 140px;
+                        text <=> root.target-dir;
+                        placeholder: "目標資料夾（支援動態歸檔標籤，如 D:\\Photos\\<Img Year>）…";
+                        mono: true;
+                        edited(t) => { root.target-dir-edited(t); }
+                    }
+                    if root.batch-mode != 0 : BaFlatButton {
+                        text: "標籤";
+                        variant: 0;
+                        height: 28px;
+                        clicked => { root.open-tag-browser(); }
+                    }
+                    if root.batch-mode != 0 : BaFlatButton {
+                        text: "瀏覽…";
+                        variant: 1;
+                        height: 28px;
+                        clicked => { root.browse-target-dir(); }
+                    }
 
-                Text {
-                    text: "衝突規則：";
-                    font-family: BaTokens.font-ui;
-                    font-size: BaTokens.font-small;
-                    font-weight: 700;
-                    color: BaTokens.muted;
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
-                }
-                BaSegment3 {
-                    width: 228px;
-                    horizontal-stretch: 0;
-                    opt0: "阻止報錯";
-                    opt1: "自動補編號";
-                    opt2: "跳過忽略";
-                    selected: root.conflict-policy;
-                    changed(v) => { root.conflict-policy-changed(v); }
+                    if root.batch-mode == 0 : Rectangle {
+                        horizontal-stretch: 1;
+                        background: transparent;
+                    }
+
+                    Text {
+                        text: "衝突規則：";
+                        font-family: BaTokens.font-ui;
+                        font-size: BaTokens.font-small;
+                        font-weight: 700;
+                        color: BaTokens.muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    BaSegmentBar {
+                        width: 222px;
+                        horizontal-stretch: 0;
+                        options: ["阻止報錯", "自動補編號", "跳過忽略"];
+                        selected: root.conflict-policy;
+                        changed(v) => { root.conflict-policy-changed(v); }
+                    }
                 }
             }
         }

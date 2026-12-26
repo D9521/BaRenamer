@@ -1,6 +1,7 @@
 //! JSON preset serialization, deserialization, and built-in named preset library.
 
 use crate::core::collision::{is_illegal_filename_char, is_windows_reserved_name};
+use crate::core::config::{read_utf8_bounded, write_bytes_atomic_if_changed};
 use crate::core::error::CoreError;
 use crate::core::pipeline::MethodNode;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub const PRESET_SCHEMA_VERSION: u32 = 1;
+const MAX_PRESET_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Serializable method pipeline preset file (`.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,13 +44,9 @@ pub struct SavedPresetInfo {
 /// # Errors
 /// Returns `CoreError::Io` or `CoreError::Json` if directory creation, serialization, or writing fails.
 pub fn save_preset(path: &Path, preset: &PresetFile) -> Result<(), CoreError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
-    }
     let json = serde_json::to_string_pretty(preset)?;
-    fs::write(path, json).map_err(|e| CoreError::io(path, e))
+    let _wrote = write_bytes_atomic_if_changed(path, json.as_bytes())?;
+    Ok(())
 }
 
 /// Loads and validates a preset pipeline from JSON.
@@ -56,7 +54,7 @@ pub fn save_preset(path: &Path, preset: &PresetFile) -> Result<(), CoreError> {
 /// # Errors
 /// Returns `CoreError` if reading, JSON deserialization, or schema version validation fails.
 pub fn load_preset(path: &Path) -> Result<PresetFile, CoreError> {
-    let raw = fs::read_to_string(path).map_err(|e| CoreError::io(path, e))?;
+    let raw = read_utf8_bounded(path, MAX_PRESET_FILE_BYTES).map_err(|e| CoreError::io(path, e))?;
     let preset: PresetFile = serde_json::from_str(&raw)?;
     if preset.version == 0 || preset.version > PRESET_SCHEMA_VERSION {
         return Err(CoreError::UnsupportedPresetVersion(preset.version));

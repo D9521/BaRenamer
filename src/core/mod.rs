@@ -18,3 +18,4 @@ pub mod shell_ext;
 pub mod tags;
 pub mod undo;
 pub mod updater;
+pub(crate) mod util;

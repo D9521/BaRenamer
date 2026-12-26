@@ -67,12 +67,18 @@ pub fn build_regex_recipes() -> Vec<RegexRecipeItem> {
         .collect()
 }
 
-/// Builds the Tag Browser items filtered strictly to `category` (`0..=3`) so `ScrollView`
-/// receives only visible uniform-height items (smooth mouse-wheel and scrollbar behavior).
+/// Builds the Tag Browser items filtered strictly to `category` (`0..=4`) so `ScrollView`
+/// receives only visible uniform-height items without allocating `SharedString`s for other tabs.
 pub fn build_tag_catalog_for_category(category: i32) -> Vec<TagCatalogItem> {
-    build_tag_catalog()
-        .into_iter()
-        .filter(|item| item.category == category)
+    TAG_CATALOG_ENTRIES
+        .iter()
+        .filter(|&&(cat, _, _, _)| cat == category)
+        .map(|&(cat, syntax, title, example)| TagCatalogItem {
+            category: cat,
+            syntax: SharedString::from(syntax),
+            title: SharedString::from(title),
+            example: SharedString::from(example),
+        })
         .collect()
 }
 
@@ -199,19 +205,6 @@ const TAG_CATALOG_ENTRIES: &[(i32, &str, &str, &str)] = &[
     ),
     (4, "<CSV:2>", "匯入 CSV 的第 2 欄資料", "依匯入 CSV 內容"),
 ];
-
-/// Builds the full categorized Tag Browser catalog.
-pub fn build_tag_catalog() -> Vec<TagCatalogItem> {
-    TAG_CATALOG_ENTRIES
-        .iter()
-        .map(|&(category, syntax, title, example)| TagCatalogItem {
-            category,
-            syntax: SharedString::from(syntax),
-            title: SharedString::from(title),
-            example: SharedString::from(example),
-        })
-        .collect()
-}
 
 /// Builds a 1-click quick starter pipeline for common everyday renaming tasks.
 pub fn build_quick_starter(starter_id: i32, next_id: &mut u32) -> (&'static str, Vec<MethodNode>) {

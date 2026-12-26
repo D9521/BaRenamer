@@ -53,6 +53,10 @@ fn wire_preset_manager_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>)
         }
     });
 
+    wire_saved_preset_item_callbacks(app, state);
+}
+
+fn wire_saved_preset_item_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_apply_saved_preset(move |idx| {
@@ -116,26 +120,28 @@ fn wire_preset_file_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
 
     let st = Rc::clone(state);
     let weak = app.as_weak();
-    app.on_load_preset(move || {
-        let Some(path) = file_dialog::pick_json_file("載入預設方案 (.json)") else {
-            return;
-        };
-        match load_preset(&path) {
-            Ok(preset) => {
-                let mut s = st.borrow_mut();
-                let win = weak.upgrade();
-                s.replace_methods(preset.methods, win.as_ref());
-                if let Some(w) = win {
-                    s.show_toast(&w, format!("已載入預設：{}", preset.name));
-                }
-            }
-            Err(e) => {
-                if let Some(w) = weak.upgrade() {
-                    st.borrow().show_toast(&w, format!("載入失敗：{e}"));
-                }
+    app.on_load_preset(move || handle_load_preset_file(&st, &weak));
+}
+
+fn handle_load_preset_file(state: &Rc<RefCell<AppState>>, weak: &slint::Weak<AppWindow>) {
+    let Some(path) = file_dialog::pick_json_file("載入預設方案 (.json)") else {
+        return;
+    };
+    match load_preset(&path) {
+        Ok(preset) => {
+            let mut s = state.borrow_mut();
+            let win = weak.upgrade();
+            s.replace_methods(preset.methods, win.as_ref());
+            if let Some(w) = win {
+                s.show_toast(&w, format!("已載入預設：{}", preset.name));
             }
         }
-    });
+        Err(e) => {
+            if let Some(w) = weak.upgrade() {
+                state.borrow().show_toast(&w, format!("載入失敗：{e}"));
+            }
+        }
+    }
 }
 
 fn wire_method_structure_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -214,6 +220,10 @@ fn wire_pipeline_bulk_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) 
         }
     });
 
+    wire_pipeline_toggle_all_callbacks(app, state);
+}
+
+fn wire_pipeline_toggle_all_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_toggle_collapse_all(move || {
@@ -246,16 +256,7 @@ fn wire_method_card_toggle_callbacks(app: &AppWindow, state: &Rc<RefCell<AppStat
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_toggle_method_enabled(move |idx, enabled| {
-        let Ok(i) = usize::try_from(idx) else { return };
-        let mut s = st.borrow_mut();
-        if i < s.methods.len() {
-            s.record_methods_snapshot(weak.upgrade().as_ref());
-            if let Some(m) = s.methods.get_mut(i) {
-                m.enabled = enabled;
-            }
-            s.sync_methods_to_ui();
-            s.trigger_preview();
-        }
+        edit_method_at(&st, &weak, idx, |m| m.enabled = enabled);
     });
 
     let st = Rc::clone(state);
@@ -341,79 +342,59 @@ fn wire_method_field_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     app.on_edit_method_text(move |idx, field, val| {
         let Ok(i) = usize::try_from(idx) else { return };
         let mut s = st.borrow_mut();
-        if i < s.methods.len() {
-            s.record_text_edit_snapshot(i, field.as_str(), weak.upgrade().as_ref());
-            if let Some(m) = s.methods.get_mut(i) {
-                apply_text_edit(m, field.as_str(), val.as_str());
-            }
-            // Intentionally DO NOT call sync_methods_to_ui() here to keep TextInput focus.
-            s.trigger_preview();
+        if i >= s.methods.len() {
+            return;
         }
+        s.record_text_edit_snapshot(i, field.as_str(), weak.upgrade().as_ref());
+        if let Some(m) = s.methods.get_mut(i) {
+            apply_text_edit(m, field.as_str(), val.as_str());
+        }
+        // Intentionally DO NOT call sync_methods_to_ui() here to keep TextInput focus.
+        s.trigger_preview();
     });
 
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_edit_method_flag(move |idx, field, val| {
-        let Ok(i) = usize::try_from(idx) else { return };
-        let mut s = st.borrow_mut();
-        if i < s.methods.len() {
-            s.record_methods_snapshot(weak.upgrade().as_ref());
-            if let Some(m) = s.methods.get_mut(i) {
-                apply_flag_edit(m, field.as_str(), val);
-            }
-            s.sync_methods_to_ui();
-            s.trigger_preview();
-        }
+        edit_method_at(&st, &weak, idx, |m| {
+            apply_flag_edit(m, field.as_str(), val);
+        });
     });
 
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_edit_method_int(move |idx, field, val| {
-        let Ok(i) = usize::try_from(idx) else { return };
-        let mut s = st.borrow_mut();
-        if i < s.methods.len() {
-            s.record_methods_snapshot(weak.upgrade().as_ref());
-            if let Some(m) = s.methods.get_mut(i) {
-                apply_int_edit(m, field.as_str(), val);
-            }
-            s.sync_methods_to_ui();
-            s.trigger_preview();
-        }
+        edit_method_at(&st, &weak, idx, |m| {
+            apply_int_edit(m, field.as_str(), val);
+        });
     });
 
-    wire_method_tag_field_callbacks(app, state);
-}
-
-fn wire_method_tag_field_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let st = Rc::clone(state);
     let weak = app.as_weak();
     app.on_append_method_tag(move |idx, field, tag| {
-        let Ok(i) = usize::try_from(idx) else { return };
-        let mut s = st.borrow_mut();
-        if i < s.methods.len() {
-            s.record_methods_snapshot(weak.upgrade().as_ref());
-            if let Some(m) = s.methods.get_mut(i) {
-                append_tag_to_field(m, field.as_str(), tag.as_str());
-            }
-            s.sync_methods_to_ui();
-            s.trigger_preview();
-        }
+        edit_method_at(&st, &weak, idx, |m| {
+            append_tag_to_field(m, field.as_str(), tag.as_str());
+        });
     });
+}
 
-    let st = Rc::clone(state);
-    let weak = app.as_weak();
-    app.on_clear_method_field(move |idx, field| {
-        let Ok(i) = usize::try_from(idx) else { return };
-        let mut s = st.borrow_mut();
-        if i < s.methods.len() {
-            s.record_methods_snapshot(weak.upgrade().as_ref());
-            if let Some(m) = s.methods.get_mut(i) {
-                apply_text_edit(m, field.as_str(), "");
-            }
-            s.sync_methods_to_ui();
-            s.trigger_preview();
-        }
-    });
+fn edit_method_at(
+    state: &Rc<RefCell<AppState>>,
+    weak: &slint::Weak<AppWindow>,
+    idx: i32,
+    mutate: impl FnOnce(&mut barenamer::core::pipeline::MethodNode),
+) {
+    let Ok(i) = usize::try_from(idx) else { return };
+    let mut s = state.borrow_mut();
+    if i >= s.methods.len() {
+        return;
+    }
+    s.record_methods_snapshot(weak.upgrade().as_ref());
+    if let Some(m) = s.methods.get_mut(i) {
+        mutate(m);
+    }
+    s.sync_methods_to_ui();
+    s.trigger_preview();
 }
 
 fn wire_regex_helper_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -464,13 +445,6 @@ fn wire_regex_helper_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 fn wire_tag_browser_callbacks(app: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let weak = app.as_weak();
-    app.on_open_tag_browser(move |_idx, _field| {
-        if let Some(w) = weak.upgrade() {
-            open_tag_browser_window(&w);
-        }
-    });
-
     let weak = app.as_weak();
     app.on_open_tag_browser_global(move || {
         if let Some(w) = weak.upgrade() {

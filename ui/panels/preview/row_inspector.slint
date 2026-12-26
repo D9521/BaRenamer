@@ -1,0 +1,146 @@
+// Selected-row bottom detail inspector with character-level diff strips and quick actions.
+
+import { BaTokens } from "../../tokens.slint";
+import { DiffSpanItem } from "../../types.slint";
+import { BaArrowRightIcon, BaTagChip } from "../../components.slint";
+
+component DiffSpanStrip inherits Rectangle {
+    in property <[DiffSpanItem]> spans;
+    in property <bool> is-new: false;
+    in property <bool> has-change: false;
+
+    horizontal-stretch: 1;
+    height: 22px;
+    clip: true;
+
+    VerticalLayout {
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: 0px;
+
+            for sp in root.spans : Rectangle {
+                property <bool> highlighted: root.is-new ? (sp.kind == 2) : (sp.kind == 1);
+
+                height: 20px;
+                border-radius: 2px;
+                background: self.highlighted
+                    ? (root.is-new ? #D1FAE5 : #FEE2E2)
+                    : transparent;
+
+                HorizontalLayout {
+                    padding-left: highlighted ? 2px : 0px;
+                    padding-right: highlighted ? 2px : 0px;
+
+                    Text {
+                        text: sp.text;
+                        font-family: BaTokens.font-mono;
+                        font-size: 11.5px;
+                        font-weight: highlighted ? 700 : (root.is-new ? 600 : 400);
+                        color: highlighted
+                            ? (root.is-new ? #047857 : #B91C1C)
+                            : root.is-new
+                                ? (root.has-change ? BaTokens.status-ready-fg : BaTokens.muted)
+                                : BaTokens.ink;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component RowInspectorBar inherits Rectangle {
+    in property <string> orig-name: "";
+    in property <string> new-name: "";
+    in property <string> dir-path: "";
+    in property <string> meta-text: "";
+    in property <bool> is-manual: false;
+    in property <[DiffSpanItem]> diff-orig;
+    in property <[DiffSpanItem]> diff-new;
+
+    callback open-manual-rename();
+    callback clear-manual-override();
+    callback copy-selected-orig();
+    callback copy-selected-new();
+
+    border-radius: BaTokens.radius-md;
+    border-width: 1px;
+    border-color: BaTokens.line;
+    background: BaTokens.paper-bg;
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 5px;
+
+        HorizontalLayout {
+            spacing: 6px;
+            height: 22px;
+            Text {
+                text: root.is-manual ? "手動名：" : "差異：";
+                font-family: BaTokens.font-ui;
+                font-size: 11px;
+                font-weight: 700;
+                color: root.is-manual ? BaTokens.status-warn-fg : BaTokens.muted;
+                width: 48px;
+                vertical-alignment: center;
+            }
+            DiffSpanStrip {
+                spans: root.diff-orig;
+                is-new: false;
+            }
+            Rectangle {
+                width: 14px;
+                BaArrowRightIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: BaTokens.icon;
+                }
+            }
+            DiffSpanStrip {
+                spans: root.diff-new;
+                is-new: true;
+                has-change: root.orig-name != root.new-name;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: "路徑：";
+                font-family: BaTokens.font-ui;
+                font-size: 11px;
+                font-weight: 700;
+                color: BaTokens.muted;
+                width: 48px;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.dir-path;
+                font-family: BaTokens.font-ui;
+                font-size: 11px;
+                color: BaTokens.muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.meta-text != "" : Text {
+                max-width: 160px;
+                text: root.meta-text;
+                font-family: BaTokens.font-mono;
+                font-size: 10.5px;
+                color: BaTokens.navy;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            BaTagChip { text: "微調檔名"; clicked => { root.open-manual-rename(); } }
+            if root.is-manual : BaTagChip { text: "恢復規則"; clicked => { root.clear-manual-override(); } }
+            BaTagChip { text: "複製原名"; clicked => { root.copy-selected-orig(); } }
+            BaTagChip { text: "複製新名"; clicked => { root.copy-selected-new(); } }
+        }
+    }
+}

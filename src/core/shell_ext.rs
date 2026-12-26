@@ -2,7 +2,7 @@
 //! (per-user registration, zero UAC / administrator privilege required).
 
 use crate::core::error::CoreError;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One registry verb specification for Windows Explorer context menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,27 @@ const CONTEXT_MENU_KEY_PATHS: &[&str] = &[
     r"Software\Classes\Directory\shell\BaRenamer",
     r"Software\Classes\Directory\Background\shell\BaRenamer",
 ];
+
+/// Recovers a clean `PathBuf` from Windows Explorer shell verb arguments.
+///
+/// On Windows drive roots (e.g. `D:\`), `Directory\Background` passes `"%V"` as `"D:\"`,
+/// where the trailing backslash escapes the closing quote and `std::env::args()` delivers `D:"`.
+/// This normalizes `X:"` (or `X:\.`) back to `X:\` while leaving all other paths untouched.
+#[must_use]
+pub fn normalize_shell_arg_path(raw: &str) -> PathBuf {
+    let bytes = raw.as_bytes();
+    if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'"' {
+        return PathBuf::from(format!("{}:\\", char::from(bytes[0])));
+    }
+    let trimmed = raw.strip_suffix(r"\.").unwrap_or(raw);
+    if trimmed.len() == 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+    {
+        return PathBuf::from(format!("{trimmed}\\"));
+    }
+    PathBuf::from(trimmed)
+}
 
 /// Builds the deterministic HKCU registry entries for files, folders, and folder backgrounds.
 ///
@@ -124,13 +145,45 @@ pub fn is_context_menu_registered() -> bool {
 }
 
 /// If the context menu is already registered, silently refreshes its executable path &
-/// `MultiSelectModel = "Document"` so upgrades from older builds work immediately.
+/// `MultiSelectModel = "Document"` ONLY when existing HKCU registry values actually differ.
 #[cfg(windows)]
 pub fn refresh_context_menu_if_registered(exe_path: &Path) {
-    if is_context_menu_registered() {
-        // Best-effort silent refresh on startup; user can retry explicitly in Settings.
-        drop(register_context_menu(exe_path));
+    if !is_context_menu_registered() || context_menu_matches_specs(exe_path) {
+        return;
     }
+    // Best-effort silent refresh on startup; user can retry explicitly in Settings.
+    drop(register_context_menu(exe_path));
+}
+
+#[cfg(windows)]
+fn context_menu_matches_specs(exe_path: &Path) -> bool {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    for spec in build_context_menu_specs(exe_path) {
+        let Ok(key) = hkcu.open_subkey(&spec.key_path) else {
+            return false;
+        };
+        let label_ok = key.get_value::<String, _>("").ok().as_deref() == Some(spec.label.as_str());
+        let icon_ok =
+            key.get_value::<String, _>("Icon").ok().as_deref() == Some(spec.icon.as_str());
+        let model_ok = key
+            .get_value::<String, _>("MultiSelectModel")
+            .ok()
+            .as_deref()
+            == Some(spec.multi_select_model);
+        let cmd_ok = key
+            .open_subkey("command")
+            .ok()
+            .and_then(|cmd| cmd.get_value::<String, _>("").ok())
+            .as_deref()
+            == Some(spec.command.as_str());
+        if !(label_ok && icon_ok && model_ok && cmd_ok) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(not(windows))]

@@ -1,0 +1,338 @@
+// Parameter forms for text-centric renaming methods (kinds 0..=6):
+// NewName, Replace, Remove, RemovePattern, Add, NewCase, Trim.
+
+import { BaTokens } from "../../tokens.slint";
+import { MethodCardData } from "../../types.slint";
+import {
+    BaCheckbox,
+    BaFlatButton,
+    BaInput,
+    BaSegmentBar,
+    BaTagChip,
+} from "../../components.slint";
+
+export component MethodFormText inherits VerticalLayout {
+    in property <MethodCardData> card;
+    in property <int> idx;
+    in property <string> error-text: "";
+
+    callback edit-text(int, string, string);
+    callback edit-flag(int, string, bool);
+    callback edit-int(int, string, int);
+    callback append-tag(int, string, string);
+    callback open-tag-browser();
+    callback open-regex-helper(int);
+
+    spacing: 6px;
+
+    // 0: New Name
+    if root.card.kind == 0 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: "名稱模板 (<Tag>)：";
+                font-family: BaTokens.font-ui;
+                font-size: 11px;
+                color: BaTokens.muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            BaTagChip {
+                text: "標籤瀏覽器…";
+                clicked => { root.open-tag-browser(); }
+            }
+        }
+        BaInput {
+            text: root.card.text-a;
+            placeholder: "例如：<Name>_<Inc Nr:1:1:3>";
+            mono: true;
+            clearable: true;
+            edited(t) => { root.edit-text(root.idx, "text_a", t); }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            BaTagChip { text: "<Name>"; clicked => { root.append-tag(root.idx, "text_a", "<Name>"); } }
+            BaTagChip { text: "<Inc Nr:1:1:3>"; clicked => { root.append-tag(root.idx, "text_a", "<Inc Nr:1:1:3>"); } }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            BaTagChip { text: "<DirName:1>"; clicked => { root.append-tag(root.idx, "text_a", "<DirName:1>"); } }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            BaTagChip { text: "<Year>-<Month>-<Day>"; clicked => { root.append-tag(root.idx, "text_a", "<Year>-<Month>-<Day>"); } }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            BaTagChip { text: "<Img Year><Img Month><Img Day>"; clicked => { root.append-tag(root.idx, "text_a", "<Img Year><Img Month><Img Day>"); } }
+        }
+    }
+
+    // 1: Replace
+    if root.card.kind == 1 : VerticalLayout {
+        spacing: 6px;
+        BaSegmentBar {
+            height: 26px;
+            options: ["純文字", "萬用字元 (* ?)", "正則表達式"];
+            selected: root.card.match-mode;
+            changed(v) => { root.edit-int(root.idx, "match_mode", v); }
+        }
+        BaInput {
+            text: root.card.text-a;
+            placeholder: root.card.match-mode == 2
+                ? "正則規則，例如：^(.+?)_(\\d+)$ 或 .+"
+                : root.card.match-mode == 1
+                    ? "萬用字元，例如：* 或 IMG_???"
+                    : "尋找文字…";
+            mono: true;
+            clearable: true;
+            invalid: root.error-text != "";
+            edited(t) => { root.edit-text(root.idx, "text_a", t); }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            BaInput {
+                horizontal-stretch: 1;
+                text: root.card.text-b;
+                placeholder: root.card.match-mode == 2
+                    ? "替換為（支援 $1 / \\1 / ${1:upper} / <Tag>）"
+                    : "替換為（支援 <Tag>）…";
+                mono: true;
+                clearable: true;
+                edited(t) => { root.edit-text(root.idx, "text_b", t); }
+            }
+            BaTagChip {
+                height: 28px;
+                text: "<Tag>";
+                clicked => { root.open-tag-browser(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: space-between;
+            VerticalLayout {
+                alignment: center;
+                BaCheckbox {
+                    label: "區分大小寫";
+                    checked: root.card.flag-b;
+                    toggled(v) => { root.edit-flag(root.idx, "flag_b", v); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                BaTagChip {
+                    text: "正則助手…";
+                    clicked => { root.open-regex-helper(root.idx); }
+                }
+            }
+        }
+        if root.card.match-mode == 2 : VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                BaTagChip { text: "(\\d+)"; clicked => { root.append-tag(root.idx, "text_a", "(\\d+)"); } }
+                BaTagChip { text: "(.+?)"; clicked => { root.append-tag(root.idx, "text_a", "(.+?)"); } }
+                BaTagChip { text: "$1"; clicked => { root.append-tag(root.idx, "text_b", "$1"); } }
+                BaTagChip { text: "$2"; clicked => { root.append-tag(root.idx, "text_b", "$2"); } }
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                alignment: start;
+                BaTagChip { text: "${1:upper}"; clicked => { root.append-tag(root.idx, "text_b", "${1:upper}"); } }
+            }
+        }
+        BaSegmentBar {
+            options: ["全部", "首次", "末次"];
+            selected: root.card.mode-idx;
+            changed(v) => { root.edit-int(root.idx, "mode_idx", v); }
+        }
+    }
+
+    // 2: Remove
+    if root.card.kind == 2 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: root.card.flag-a ? "倒數起點 (1=末字)" : "起始字元 (1起)";
+                    font-size: 10.5px;
+                    color: BaTokens.muted;
+                    font-family: BaTokens.font-ui;
+                    overflow: elide;
+                }
+                BaInput {
+                    text: root.card.num-a;
+                    mono: true;
+                    edited(t) => { root.edit-text(root.idx, "num_a", t); }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text {
+                    text: "刪除幾個字";
+                    font-size: 10.5px;
+                    color: BaTokens.muted;
+                    font-family: BaTokens.font-ui;
+                    overflow: elide;
+                }
+                BaInput {
+                    text: root.card.num-b;
+                    mono: true;
+                    edited(t) => { root.edit-text(root.idx, "num_b", t); }
+                }
+            }
+        }
+        BaCheckbox {
+            label: "從檔名尾端倒數計算";
+            checked: root.card.flag-a;
+            toggled(v) => { root.edit-flag(root.idx, "flag_a", v); }
+        }
+    }
+
+    // 3: Remove Pattern
+    if root.card.kind == 3 : VerticalLayout {
+        spacing: 6px;
+        BaSegmentBar {
+            height: 26px;
+            options: ["純文字", "萬用字元 (* ?)", "正則表達式"];
+            selected: root.card.match-mode;
+            changed(v) => { root.edit-int(root.idx, "match_mode", v); }
+        }
+        BaInput {
+            text: root.card.text-a;
+            placeholder: root.card.match-mode == 2
+                ? "要移除的正則，例如：\\[[^\\]]*\\]"
+                : root.card.match-mode == 1
+                    ? "萬用字元，例如：[*] 或 *_copy"
+                    : "要移除的文字…";
+            mono: true;
+            clearable: true;
+            invalid: root.error-text != "";
+            edited(t) => { root.edit-text(root.idx, "text_a", t); }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: space-between;
+            VerticalLayout {
+                alignment: center;
+                BaCheckbox {
+                    label: "區分大小寫";
+                    checked: root.card.flag-b;
+                    toggled(v) => { root.edit-flag(root.idx, "flag_b", v); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                BaTagChip {
+                    text: "正則助手…";
+                    clicked => { root.open-regex-helper(root.idx); }
+                }
+            }
+        }
+    }
+
+    // 4: Add (Prefix / Suffix / Custom Position)
+    if root.card.kind == 4 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 4px;
+            BaInput {
+                horizontal-stretch: 1;
+                text: root.card.text-a;
+                placeholder: "插入文字或標籤，例如 <Inc Nr:1:1:3>_";
+                mono: true;
+                clearable: true;
+                edited(t) => { root.edit-text(root.idx, "text_a", t); }
+            }
+            BaTagChip {
+                height: 28px;
+                text: "<Tag>";
+                clicked => { root.open-tag-browser(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            BaTagChip { text: "<Inc Nr:1:1:3>"; clicked => { root.append-tag(root.idx, "text_a", "<Inc Nr:1:1:3>"); } }
+            BaTagChip { text: "<DirName:1>"; clicked => { root.append-tag(root.idx, "text_a", "<DirName:1>"); } }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            BaTagChip { text: "<Year><Month><Day>"; clicked => { root.append-tag(root.idx, "text_a", "<Year><Month><Day>"); } }
+        }
+        BaSegmentBar {
+            options: ["開頭(前綴)", "結尾(後綴)", "指定位置"];
+            selected: root.card.mode-idx;
+            changed(v) => { root.edit-int(root.idx, "mode_idx", v); }
+        }
+        if root.card.mode-idx == 2 : VerticalLayout {
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: root.card.flag-a ? "倒數第幾字前：" : "第幾個字之後：";
+                    font-size: 11px;
+                    color: BaTokens.muted;
+                    vertical-alignment: center;
+                    font-family: BaTokens.font-ui;
+                }
+                BaInput {
+                    width: 64px;
+                    text: root.card.num-a;
+                    mono: true;
+                    edited(t) => { root.edit-text(root.idx, "num_a", t); }
+                }
+            }
+            BaCheckbox {
+                label: "從尾端倒數計算位置";
+                checked: root.card.flag-a;
+                toggled(v) => { root.edit-flag(root.idx, "flag_a", v); }
+            }
+        }
+    }
+
+    // 5: New Case
+    if root.card.kind == 5 : VerticalLayout {
+        spacing: 5px;
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11px; text: "全小寫"; active: root.card.mode-idx == 0; clicked => { root.edit-int(root.idx, "mode_idx", 0); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11px; text: "全大寫"; active: root.card.mode-idx == 1; clicked => { root.edit-int(root.idx, "mode_idx", 1); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11px; text: "首字大寫"; active: root.card.mode-idx == 2; clicked => { root.edit-int(root.idx, "mode_idx", 2); } }
+        }
+        HorizontalLayout {
+            spacing: 5px;
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11px; text: "句首大寫"; active: root.card.mode-idx == 3; clicked => { root.edit-int(root.idx, "mode_idx", 3); } }
+            BaFlatButton { horizontal-stretch: 1; height: 26px; font-size: 11px; text: "反轉大小寫"; active: root.card.mode-idx == 4; clicked => { root.edit-int(root.idx, "mode_idx", 4); } }
+        }
+    }
+
+    // 6: Trim
+    if root.card.kind == 6 : VerticalLayout {
+        spacing: 6px;
+        BaSegmentBar {
+            options: ["開頭", "結尾", "兩端"];
+            selected: root.card.mode-idx;
+            changed(v) => { root.edit-int(root.idx, "mode_idx", v); }
+        }
+        BaInput {
+            text: root.card.text-a;
+            placeholder: "自訂修剪字元（留空則修剪空白）";
+            mono: true;
+            edited(t) => { root.edit-text(root.idx, "text_a", t); }
+        }
+    }
+}

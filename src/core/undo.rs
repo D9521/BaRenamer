@@ -7,10 +7,11 @@ use crate::core::executor::{
     BatchOperation, ExecutionReport, execute_plan, normalized_path_key, plan_execution,
 };
 use crate::core::model::BatchMode;
+use crate::core::util::remove_file_best_effort;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +19,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const DEFAULT_MAX_BATCHES: usize = 50;
 pub const DEFAULT_RETENTION_DAYS: u64 = 30;
 const JOURNAL_VERSION: u32 = 1;
+const MAX_JOURNAL_HEADER_BYTES: usize = 16 * 1024;
+const MAX_JOURNAL_LINE_BYTES: usize = 64 * 1024;
+const MAX_JOURNAL_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PREALLOC_OPS: usize = 65_536;
+const MAX_JOURNAL_OPS: usize = 500_000;
 
 static BATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -157,10 +163,18 @@ impl UndoStore {
     /// # Errors
     /// Returns `CoreError::Io` if reading `root_dir` fails.
     pub fn list_batches(&self) -> Result<Vec<UndoBatchHeader>, CoreError> {
+        Ok(self
+            .list_batch_entries()?
+            .into_iter()
+            .map(|(header, _)| header)
+            .collect())
+    }
+
+    fn list_batch_entries(&self) -> Result<Vec<(UndoBatchHeader, PathBuf)>, CoreError> {
         if !self.root_dir.exists() {
             return Ok(Vec::new());
         }
-        let mut headers = Vec::new();
+        let mut entries = Vec::new();
         for entry in fs::read_dir(&self.root_dir).map_err(|e| CoreError::io(&self.root_dir, e))? {
             let Ok(entry) = entry else { continue };
             let path = entry.path();
@@ -168,21 +182,22 @@ impl UndoStore {
                 continue;
             }
             if let Some(header) = read_journal_header(&path) {
-                headers.push(header);
+                entries.push((header, path));
             }
         }
-        headers.sort_by(|a, b| {
+        entries.sort_by(|(a, _), (b, _)| {
             b.timestamp_unix
                 .cmp(&a.timestamp_unix)
                 .then_with(|| b.batch_id.cmp(&a.batch_id))
         });
-        Ok(headers)
+        Ok(entries)
     }
 
     /// Loads a full batch journal by `batch_id`.
     ///
     /// # Errors
-    /// Returns `CoreError::InvalidUndoBatch` if `batch_id` is invalid or missing, or `CoreError::Io`/`Json` on read failure.
+    /// Returns `CoreError::InvalidUndoBatch` if `batch_id` is invalid, missing, oversized, or malformed,
+    /// or `CoreError::Io`/`Json` on read/parse failure.
     pub fn load_batch(&self, batch_id: &str) -> Result<UndoBatch, CoreError> {
         if !is_valid_batch_id(batch_id) {
             return Err(CoreError::InvalidUndoBatch(batch_id.to_string()));
@@ -192,19 +207,32 @@ impl UndoStore {
             return Err(CoreError::InvalidUndoBatch(batch_id.to_string()));
         }
         let file = File::open(&file_path).map_err(|e| CoreError::io(&file_path, e))?;
-        let mut lines = BufReader::new(file).lines();
+        if let Ok(meta) = file.metadata()
+            && meta.len() > MAX_JOURNAL_FILE_BYTES
+        {
+            return Err(CoreError::InvalidUndoBatch(batch_id.to_string()));
+        }
 
-        let first = lines
-            .next()
-            .ok_or_else(|| CoreError::InvalidUndoBatch(batch_id.to_string()))?
-            .map_err(|e| CoreError::io(&file_path, e))?;
+        let mut reader = BufReader::new(file.take(MAX_JOURNAL_FILE_BYTES.saturating_add(1)));
+        let Some(first) = read_bounded_line(&mut reader, MAX_JOURNAL_HEADER_BYTES)
+            .map_err(|e| CoreError::io(&file_path, e))?
+        else {
+            return Err(CoreError::InvalidUndoBatch(batch_id.to_string()));
+        };
         let header: UndoBatchHeader = serde_json::from_str(&first)?;
+        if !is_valid_batch_id(&header.batch_id) {
+            return Err(CoreError::InvalidUndoBatch(batch_id.to_string()));
+        }
 
-        let mut operations = Vec::with_capacity(header.item_count);
-        for line in lines {
-            let line = line.map_err(|e| CoreError::io(&file_path, e))?;
+        let mut operations = Vec::with_capacity(header.item_count.min(MAX_PREALLOC_OPS));
+        while let Some(line) = read_bounded_line(&mut reader, MAX_JOURNAL_LINE_BYTES)
+            .map_err(|e| CoreError::io(&file_path, e))?
+        {
             if line.trim().is_empty() {
                 continue;
+            }
+            if operations.len() >= MAX_JOURNAL_OPS {
+                return Err(CoreError::InvalidUndoBatch(batch_id.to_string()));
             }
             let op: BatchOperation = serde_json::from_str(&line)?;
             operations.push(op);
@@ -225,36 +253,37 @@ impl UndoStore {
         selected_indices: &[usize],
     ) -> Vec<(usize, UndoItemCheck)> {
         let unique_indices = dedup_valid_indices(selected_indices, batch.operations.len());
-
-        // Paths that will be vacated during this rollback (their current location is `op.dst`).
-        let mut vacating_current: HashSet<(String, String)> = HashSet::new();
-        if batch.header.mode != BatchMode::Copy {
-            for &idx in &unique_indices {
-                if let Some(op) = batch.operations.get(idx)
-                    && op.dst.exists()
-                {
-                    vacating_current.insert(normalized_path_key(&op.dst));
-                }
-            }
+        if batch.header.mode == BatchMode::Copy {
+            return check_copy_undo(batch, &unique_indices);
         }
 
-        let mut checks = Vec::with_capacity(unique_indices.len());
-        for idx in unique_indices {
+        let mut vacating = collect_undo_vacating_state(batch, &unique_indices);
+
+        let mut statuses = Vec::with_capacity(unique_indices.len());
+        let mut stalled_queue = VecDeque::new();
+        for (pos, &idx) in unique_indices.iter().enumerate() {
             let Some(op) = batch.operations.get(idx) else {
+                statuses.push(UndoItemCheck::MissingCurrentFile);
                 continue;
             };
-            let status = if !op.dst.exists() {
-                UndoItemCheck::MissingCurrentFile
-            } else if batch.header.mode == BatchMode::Copy || op.src == op.dst {
-                UndoItemCheck::Ready
-            } else if op.src.exists() && !vacating_current.contains(&normalized_path_key(&op.src)) {
-                UndoItemCheck::TargetAlreadyExists
-            } else {
-                UndoItemCheck::Ready
-            };
-            checks.push((idx, status));
+            let dst_exists = vacating.dst_exists_flags.get(pos).copied().unwrap_or(false);
+            let status = initial_undo_status(op, dst_exists, &vacating.vacating_counts);
+            if status == UndoItemCheck::TargetAlreadyExists {
+                stalled_queue.push_back(pos);
+            }
+            statuses.push(status);
         }
-        checks
+
+        propagate_stalled_undo(
+            batch,
+            &unique_indices,
+            &mut statuses,
+            &mut vacating.vacating_counts,
+            &vacating.src_waiters,
+            &mut stalled_queue,
+        );
+
+        unique_indices.into_iter().zip(statuses).collect()
     }
 
     /// Safely rolls back selected items (or all items if `selected_indices` covers all)
@@ -273,44 +302,7 @@ impl UndoStore {
     {
         let checks = self.check_undo(batch, selected_indices);
         let unique_selected_count = checks.len();
-
-        let mut report = ExecutionReport::default();
-        let mut rollback_ops = Vec::new();
-        let mut copy_delete_ops = Vec::new();
-
-        for (idx, check) in checks {
-            let Some(orig) = batch.operations.get(idx) else {
-                continue;
-            };
-            match check {
-                UndoItemCheck::Ready if batch.header.mode == BatchMode::Copy => {
-                    copy_delete_ops.push(orig.clone());
-                }
-                UndoItemCheck::Ready => {
-                    // Reverse direction: current `dst` -> original `src` (+ restore original timestamps).
-                    rollback_ops.push(BatchOperation {
-                        src: orig.dst.clone(),
-                        dst: orig.src.clone(),
-                        is_dir: orig.is_dir,
-                        old_modified_secs: orig.new_modified_secs,
-                        new_modified_secs: orig.old_modified_secs,
-                        old_created_secs: orig.new_created_secs,
-                        new_created_secs: orig.old_created_secs,
-                    });
-                }
-                UndoItemCheck::MissingCurrentFile => {
-                    report
-                        .failed
-                        .push((orig.clone(), "檔案已不存在，無法還原".to_string()));
-                }
-                UndoItemCheck::TargetAlreadyExists => {
-                    report.failed.push((
-                        orig.clone(),
-                        "原始位置已被其他檔案佔用，為避免覆寫已跳過".to_string(),
-                    ));
-                }
-            }
-        }
+        let (mut report, rollback_ops, copy_delete_ops) = partition_undo_checks(batch, checks);
 
         if batch.header.mode == BatchMode::Copy {
             execute_copy_deletions(copy_delete_ops, &mut report, &mut on_progress);
@@ -349,7 +341,7 @@ impl UndoStore {
     }
 
     fn prune_old_batches(&self) -> Result<(), CoreError> {
-        let mut headers = self.list_batches()?;
+        let mut entries = self.list_batch_entries()?;
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -359,14 +351,179 @@ impl UndoStore {
             i64::try_from(self.retention_days.saturating_mul(86_400)).unwrap_or(i64::MAX);
         let cutoff = now_secs.saturating_sub(retention_secs);
 
-        for (idx, header) in headers.drain(..).enumerate() {
+        for (idx, (header, file_path)) in entries.drain(..).enumerate() {
             if idx >= self.max_batches || header.timestamp_unix < cutoff {
-                let path = self.root_dir.join(format!("{}.jsonl", header.batch_id));
-                remove_file_best_effort(&path);
+                // Delete the actual scanned file path inside `root_dir`, never joining untrusted JSON fields.
+                remove_file_best_effort(&file_path);
             }
         }
         Ok(())
     }
+}
+
+fn partition_undo_checks(
+    batch: &UndoBatch,
+    checks: Vec<(usize, UndoItemCheck)>,
+) -> (ExecutionReport, Vec<BatchOperation>, Vec<BatchOperation>) {
+    let mut report = ExecutionReport::default();
+    let mut rollback_ops = Vec::new();
+    let mut copy_delete_ops = Vec::new();
+
+    for (idx, check) in checks {
+        let Some(orig) = batch.operations.get(idx) else {
+            continue;
+        };
+        match check {
+            UndoItemCheck::Ready if batch.header.mode == BatchMode::Copy => {
+                copy_delete_ops.push(orig.clone());
+            }
+            UndoItemCheck::Ready => rollback_ops.push(reverse_operation(orig)),
+            UndoItemCheck::MissingCurrentFile => {
+                report
+                    .failed
+                    .push((orig.clone(), "檔案已不存在，無法還原".to_string()));
+            }
+            UndoItemCheck::TargetAlreadyExists => {
+                report.failed.push((
+                    orig.clone(),
+                    "原始位置已被其他檔案佔用，為避免覆寫已跳過".to_string(),
+                ));
+            }
+        }
+    }
+    (report, rollback_ops, copy_delete_ops)
+}
+
+fn reverse_operation(orig: &BatchOperation) -> BatchOperation {
+    BatchOperation {
+        src: orig.dst.clone(),
+        dst: orig.src.clone(),
+        is_dir: orig.is_dir,
+        old_modified_secs: orig.new_modified_secs,
+        new_modified_secs: orig.old_modified_secs,
+        old_created_secs: orig.new_created_secs,
+        new_created_secs: orig.old_created_secs,
+    }
+}
+
+fn check_copy_undo(batch: &UndoBatch, unique_indices: &[usize]) -> Vec<(usize, UndoItemCheck)> {
+    unique_indices
+        .iter()
+        .filter_map(|&idx| {
+            let op = batch.operations.get(idx)?;
+            let status = if op.dst.exists() {
+                UndoItemCheck::Ready
+            } else {
+                UndoItemCheck::MissingCurrentFile
+            };
+            Some((idx, status))
+        })
+        .collect()
+}
+
+type PathKey = (String, String);
+
+struct UndoVacatingState {
+    vacating_counts: HashMap<PathKey, usize>,
+    src_waiters: HashMap<PathKey, Vec<usize>>,
+    dst_exists_flags: Vec<bool>,
+}
+
+fn collect_undo_vacating_state(batch: &UndoBatch, unique_indices: &[usize]) -> UndoVacatingState {
+    let mut vacating_counts: HashMap<PathKey, usize> = HashMap::new();
+    let mut src_waiters: HashMap<PathKey, Vec<usize>> = HashMap::new();
+    let mut dst_exists_flags = Vec::with_capacity(unique_indices.len());
+
+    for (pos, &idx) in unique_indices.iter().enumerate() {
+        let Some(op) = batch.operations.get(idx) else {
+            dst_exists_flags.push(false);
+            continue;
+        };
+        let dst_exists = op.dst.exists();
+        dst_exists_flags.push(dst_exists);
+        if !dst_exists {
+            continue;
+        }
+        let dst_key = normalized_path_key(&op.dst);
+        let src_key = normalized_path_key(&op.src);
+        *vacating_counts.entry(dst_key.clone()).or_insert(0) += 1;
+        if src_key != dst_key {
+            src_waiters.entry(src_key).or_default().push(pos);
+        }
+    }
+
+    UndoVacatingState {
+        vacating_counts,
+        src_waiters,
+        dst_exists_flags,
+    }
+}
+
+fn initial_undo_status(
+    op: &BatchOperation,
+    dst_exists: bool,
+    vacating_counts: &HashMap<PathKey, usize>,
+) -> UndoItemCheck {
+    if !dst_exists {
+        return UndoItemCheck::MissingCurrentFile;
+    }
+    let src_key = normalized_path_key(&op.src);
+    let dst_key = normalized_path_key(&op.dst);
+    if op.src == op.dst || src_key == dst_key {
+        return UndoItemCheck::Ready;
+    }
+    if op.src.exists() && !vacating_counts.contains_key(&src_key) {
+        UndoItemCheck::TargetAlreadyExists
+    } else {
+        UndoItemCheck::Ready
+    }
+}
+
+fn propagate_stalled_undo(
+    batch: &UndoBatch,
+    unique_indices: &[usize],
+    statuses: &mut [UndoItemCheck],
+    vacating_counts: &mut HashMap<PathKey, usize>,
+    src_waiters: &HashMap<PathKey, Vec<usize>>,
+    stalled_queue: &mut VecDeque<usize>,
+) {
+    while let Some(stalled_pos) = stalled_queue.pop_front() {
+        let Some(op) = unique_indices
+            .get(stalled_pos)
+            .and_then(|&idx| batch.operations.get(idx))
+        else {
+            continue;
+        };
+        let dst_key = normalized_path_key(&op.dst);
+        if !revoke_vacating_key(vacating_counts, &dst_key) {
+            continue;
+        }
+        let Some(waiters) = src_waiters.get(&dst_key) else {
+            continue;
+        };
+        for &waiter_pos in waiters {
+            let Some(waiter_status) = statuses.get_mut(waiter_pos) else {
+                continue;
+            };
+            if *waiter_status != UndoItemCheck::Ready {
+                continue;
+            }
+            *waiter_status = UndoItemCheck::TargetAlreadyExists;
+            stalled_queue.push_back(waiter_pos);
+        }
+    }
+}
+
+fn revoke_vacating_key(vacating_counts: &mut HashMap<PathKey, usize>, key: &PathKey) -> bool {
+    let Some(count) = vacating_counts.get_mut(key) else {
+        return false;
+    };
+    *count = count.saturating_sub(1);
+    if *count == 0 {
+        vacating_counts.remove(key);
+        return true;
+    }
+    false
 }
 
 fn execute_copy_deletions<F>(
@@ -394,9 +551,36 @@ fn execute_copy_deletions<F>(
 fn read_journal_header(path: &Path) -> Option<UndoBatchHeader> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
-    let mut first_line = String::new();
-    reader.read_line(&mut first_line).ok()?;
-    serde_json::from_str::<UndoBatchHeader>(&first_line).ok()
+    let first_line = read_bounded_line(&mut reader, MAX_JOURNAL_HEADER_BYTES).ok()??;
+    let header = serde_json::from_str::<UndoBatchHeader>(&first_line).ok()?;
+    is_valid_batch_id(&header.batch_id).then_some(header)
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let limit = u64::try_from(max_bytes.saturating_add(1)).unwrap_or(u64::MAX);
+    let read = reader.take(limit).read_until(b'\n', &mut buf)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "撤銷日誌單行內容超過安全大小上限",
+        ));
+    }
+    if buf.ends_with(b"\n") {
+        buf.pop();
+        if buf.ends_with(b"\r") {
+            buf.pop();
+        }
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
 fn is_valid_batch_id(batch_id: &str) -> bool {
@@ -413,9 +597,4 @@ fn dedup_valid_indices(selected_indices: &[usize], len: usize) -> Vec<usize> {
         .copied()
         .filter(|&idx| idx < len && seen.insert(idx))
         .collect()
-}
-
-fn remove_file_best_effort(path: &Path) {
-    // Cleanup helper for already-completed or pruned journals; failure is non-fatal.
-    drop(fs::remove_file(path));
 }
